@@ -1,0 +1,210 @@
+:root {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+  background: #f4f5f7;
+  color: #1c1e21;
+}
+
+.page {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 24px 16px;
+}
+
+.page.wide {
+  max-width: 1000px;
+}
+
+.card {
+  background: white;
+  border-radius: 8px;
+  padding: 16px;
+  margin-bottom: 16px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+form {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+input {
+  flex: 1;
+  min-width: 160px;
+  padding: 8px;
+  border: 1px solid #c8ccd0;
+  border-radius: 6px;
+}
+
+select {
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid #c8ccd0;
+}
+
+button {
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 6px;
+  background: #2563eb;
+  color: white;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.error {
+  color: #b91c1c;
+}
+
+.muted {
+  color: #6b7280;
+}
+
+.bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.console {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 760px) {
+  .console {
+    grid-template-columns: 1fr;
+  }
+}
+
+.transcript {
+  max-height: 55vh;
+  overflow-y: auto;
+  margin-bottom: 12px;
+}
+
+.line {
+  padding: 8px 0;
+  border-bottom: 1px solid #eceef1;
+}
+
+.line p {
+  margin: 4px 0 0;
+}
+
+.line-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.actions {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+
+.person {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.person .speaker {
+  flex: 1;
+}
+
+.speaker {
+  width: 100%;
+  margin-top: 6px;
+  background: #e5e7eb;
+  color: #1c1e21;
+  text-align: left;
+}
+
+.speaker.active {
+  background: #16a34a;
+  color: white;
+}
+
+.ghost {
+  background: transparent;
+  color: #2563eb;
+  border: 1px solid #c8ccd0;
+  padding: 4px 8px;
+}
+
+.ghost.danger {
+  color: #b91c1c;
+}
+
+.badge {
+  background: #e5e7eb;
+  border-radius: 4px;
+  padding: 2px 8px;
+  font-size: 0.8rem;
+}
+
+.badge.live {
+  background: #dc2626;
+  color: white;
+}
+
+.dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+
+.dot.on {
+  background: #16a34a;
+}
+
+@keyframes flash {
+  from {
+    background: #fef08a;
+  }
+  to {
+    background: transparent;
+  }
+}
+
+.viewer .line {
+  animation: flash 1.5s ease-out;
+  padding: 10px 4px;
+}
+
+.speaking {
+  font-size: 1.2rem;
+}
+
+.notice {
+  background: #e0f2fe;
+  padding: 10px 12px;
+  border-radius: 6px;
+}
+
+.sizes {
+  display: flex;
+  gap: 6px;
+}
+
+.transcript.big {
+  max-height: 70vh;
+}

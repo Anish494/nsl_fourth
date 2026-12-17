@@ -29,9 +29,10 @@ app.add_middleware(
 
 app.include_router(meetings.router)
 app.include_router(messages.router)
-app.include_router(live.router)
 app.include_router(public.router)
+app.include_router(live.router)
 app.include_router(sign.router)
+
 
 @app.get("/health")
 def health():

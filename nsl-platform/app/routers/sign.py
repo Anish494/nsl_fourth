@@ -33,7 +33,7 @@ async def sign_socket(websocket: WebSocket, meeting_id: int, pin: str = ""):
         await websocket.close(code=code)
         return
 
-    session = await run_in_threadpool(SignSession)
+    session = SignSession()
     await websocket.send_json({"type": "ready"})
 
     try:
@@ -42,16 +42,26 @@ async def sign_socket(websocket: WebSocket, meeting_id: int, pin: str = ""):
             if event["type"] == "websocket.disconnect":
                 break
 
-            if event.get("bytes"):
-                result = await run_in_threadpool(session.process_frame, event["bytes"])
-                if result:
-                    await websocket.send_json(result)
-            elif event.get("text"):
-                try:
-                    command = json.loads(event["text"])
-                except ValueError:
-                    continue
-                if command.get("type") == "reset":
-                    session.reset()
+            text = event.get("text")
+            if not text:
+                continue
+            try:
+                data = json.loads(text)
+            except ValueError:
+                continue
+            if not isinstance(data, dict):
+                continue
+
+            if data.get("type") == "reset":
+                session.reset()
+                continue
+
+            seconds = data.get("t")
+            if not isinstance(seconds, (int, float)) or "f" not in data:
+                continue
+
+            result = await run_in_threadpool(session.process_landmarks, data["f"], seconds / 1000)
+            if result:
+                await websocket.send_json(result)
     finally:
         session.close()

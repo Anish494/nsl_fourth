@@ -208,3 +208,30 @@ button:disabled {
 .transcript.big {
   max-height: 70vh;
 }
+
+.sign-video {
+  width: 100%;
+  border-radius: 8px;
+  background: #111;
+  transform: scaleX(-1); /* preview only; MediaPipe still sees the raw frame */
+}
+
+.sign-head { display: flex; justify-content: space-between; align-items: center; }
+.sign-video.small { max-width: 320px; }
+.prediction { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+.chip { border-radius: 999px; padding: 6px 12px; }
+.chip.best { font-weight: 700; outline: 2px solid currentColor; }
+
+
+.auto-row { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin: 8px 0; }
+.auto-row input[type="range"] { vertical-align: middle; margin-left: 8px; }
+
+
+.auto-row input[type="checkbox"] { width: auto; margin: 0 6px 0 0; }
+.auto-row label { display: flex; align-items: center; font-size: 1rem; }
+.auto-row input[type="range"] { width: 160px; }
+
+
+.phrase { margin: 8px 0; }
+.token { display: inline-flex; align-items: center; gap: 2px; border: 1px solid #c8ccd4; border-radius: 999px; padding: 2px 4px 2px 12px; }
+.token .ghost { padding: 0 8px; }

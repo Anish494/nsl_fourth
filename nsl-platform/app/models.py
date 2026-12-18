@@ -41,4 +41,5 @@ class Message(Base):
     source: Mapped[str] = mapped_column(String(10))                    # typed | speech | sign
     assigned_by: Mapped[str] = mapped_column(String(20), default="moderator")
     confirmed: Mapped[bool] = mapped_column(Boolean, default=True)
+    raw_words: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON list of the signed words, when a sentence was built from them
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

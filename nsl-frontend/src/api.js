@@ -49,8 +49,15 @@ export const renameParticipant = (id, participantId, name, pin) =>
 export const setSpeaker = (id, participantId, pin) =>
   request(`/meetings/${id}/speaker`, { method: "PUT", body: { participant_id: participantId }, pin });
 
-export const postMessage = (id, text, source, pin) =>
-  request(`/meetings/${id}/messages`, { method: "POST", body: { text, source }, pin });
+export const postMessage = (id, text, source, pin, rawWords) =>
+  request(`/meetings/${id}/messages`, {
+    method: "POST",
+    body: rawWords ? { text, source, raw_words: rawWords } : { text, source },
+    pin,
+  });
+
+export const composeSentence = (id, words, pin) =>
+  request(`/meetings/${id}/messages/compose`, { method: "POST", body: { words }, pin });
 
 export const editMessage = (id, messageId, changes, pin) =>
   request(`/meetings/${id}/messages/${messageId}`, { method: "PATCH", body: changes, pin });

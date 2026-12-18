@@ -44,6 +44,7 @@ class MessageCreate(BaseModel):
 
     text: str = Field(min_length=1, max_length=2000)
     source: Literal["typed", "speech", "sign"]
+    raw_words: list[str] | None = Field(default=None, max_length=20)
 
 
 class MessageOut(BaseModel):
@@ -54,6 +55,7 @@ class MessageOut(BaseModel):
     text: str
     source: str
     assigned_by: str
+    raw_words: list[str] | None = None
     created_at: UTCDatetime
 
 
@@ -73,3 +75,13 @@ class MessageUpdate(BaseModel):
 
     text: str | None = Field(default=None, min_length=1, max_length=2000)
     speaker_id: int | None = None
+
+
+class ComposeRequest(BaseModel):
+    words: list[str] = Field(min_length=1, max_length=20)
+
+
+class ComposeOut(BaseModel):
+    candidates: list[str]
+    unclear: bool
+    fallback: bool

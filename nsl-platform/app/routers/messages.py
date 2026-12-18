@@ -1,11 +1,12 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
-
+import json
 from app.database import get_db
 from app.models import Meeting, Message, Participant
 from app.routers.meetings import require_moderator
-from app.schemas import MessageCreate, MessageOut, MessageUpdate
+from app.compose import compose
+from app.schemas import ComposeOut, ComposeRequest, MessageCreate, MessageOut, MessageUpdate
 from app.websocket import manager
 
 router = APIRouter(prefix="/meetings/{meeting_id}/messages", tags=["messages"])
@@ -17,6 +18,7 @@ def message_out(db: Session, message: Message) -> MessageOut:
         person = db.get(Participant, message.speaker_id)
         if person is not None:
             name = person.name
+    words = json.loads(message.raw_words) if message.raw_words else None
     return MessageOut(
         id=message.id,
         meeting_id=message.meeting_id,
@@ -25,6 +27,7 @@ def message_out(db: Session, message: Message) -> MessageOut:
         text=message.text,
         source=message.source,
         assigned_by=message.assigned_by,
+        raw_words=words,
         created_at=message.created_at,
     )
 
@@ -41,6 +44,8 @@ async def add_message(
         text=data.text,
         source=data.source,
         assigned_by="moderator",
+        raw_words=json.dumps(data.raw_words, ensure_ascii=False) if data.raw_words else None,
+
     )
     db.add(message)
     db.commit()
@@ -49,6 +54,30 @@ async def add_message(
     out = message_out(db, message)
     await manager.broadcast(meeting.id, {"type": "message", **out.model_dump(mode="json")})
     return out
+
+@router.post("/compose", response_model=ComposeOut)
+def compose_sentence(
+    data: ComposeRequest,
+    meeting: Meeting = Depends(require_moderator),
+    db: Session = Depends(get_db),
+):
+    if meeting.status != "live":
+        raise HTTPException(409, "Meeting is already published")
+
+    names = {
+        p.id: p.name
+        for p in db.scalars(select(Participant).where(Participant.meeting_id == meeting.id))
+    }
+    speaker = names.get(meeting.current_speaker_id)
+
+    rows = db.scalars(
+        select(Message).where(Message.meeting_id == meeting.id).order_by(Message.id.desc()).limit(12)
+    ).all()
+    rows.reverse()  # oldest first
+    recent = [f"{names.get(m.speaker_id, 'Unknown speaker')} ({m.source}): {m.text}" for m in rows]
+
+    return compose(data.words, speaker, recent)
+
 
 
 @router.get("", response_model=list[MessageOut])

@@ -2,19 +2,21 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Field, Toggle } from '../components/ui.jsx';
 import Icon from '../components/Icon.jsx';
+import { MeetingReadyCard } from '../components/lifecycle.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSettings } from '../context/SettingsContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
 import { createMeeting } from '../services/api.js';
 
 export default function CreateMeeting() {
   const { user } = useAuth();
   const { settings } = useSettings();
+  const { toast } = useToast();
   const nav = useNavigate();
-  const [f, setF] = useState({ title: '', description: '', visibility: 'private', countdown: settings.countdown ?? 5, tts: settings.tts, recording: true, invites: '' });
+  const [f, setF] = useState({ title: '', description: '', visibility: 'private', countdown: settings.countdown ?? 5, tts: settings.tts, recording: true, waitingRoom: true, invites: '' });
   const [errs, setErrs] = useState({});
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState(null);
-  const [copied, setCopied] = useState(false);
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
 
   async function submit(e) {
@@ -26,18 +28,20 @@ export default function CreateMeeting() {
     setErrs(er);
     if (Object.keys(er).length) return;
     setBusy(true);
-    const m = await createMeeting({ ...f, countdown: Number(f.countdown), invites: emails }, user.name);
-    setCreated(m);
+    try {
+      setCreated(await createMeeting({ ...f, countdown: Number(f.countdown), invites: emails }, user.name));
+    } catch (err) {
+      toast({ tone: 'error', message: err.status === 0 ? "Couldn't create the meeting. Check your connection." : err.message, action: { label: 'Retry', onClick: () => submit(e) } });
+    }
     setBusy(false);
   }
 
-  const link = created ? `${location.origin}/join?code=${created.code}` : '';
   const enter = () => { sessionStorage.setItem('skt.join', JSON.stringify({ name: user.name, mode: 'sign', host: true })); nav(`/room/${created.code}`); };
 
   return (
     <div className="stack">
       <h1>Create meeting</h1>
-      <div className="grid" style={{ gridTemplateColumns: 'minmax(0,2fr) minmax(0,1fr)' }}>
+      <div className="grid" style={{ gridTemplateColumns: 'minmax(0,2fr) minmax(0,1fr)', alignItems: 'start' }}>
         <form className="card stack" onSubmit={submit} noValidate>
           <Field label="Meeting title" error={errs.title}>{(p) => <input {...p} type="text" value={f.title} disabled={!!created} onChange={(e) => set('title', e.target.value)} />}</Field>
           <Field label="Description (optional)">{(p) => <textarea {...p} value={f.description} disabled={!!created} onChange={(e) => set('description', e.target.value)} />}</Field>
@@ -50,9 +54,10 @@ export default function CreateMeeting() {
           </fieldset>
           <Field label="Sentence auto-accept countdown" hint="Signers can set their own countdown in Settings, which takes priority for their sentences.">{(p) => (
             <select {...p} value={f.countdown} disabled={!!created} onChange={(e) => set('countdown', e.target.value)}>{[3, 5, 8, 10].map((s) => <option key={s} value={s}>{s} seconds</option>)}<option value={0}>Manual accept only</option></select>)}</Field>
-          <Toggle label="Enable text-to-speech for accepted sentences" checked={f.tts} onChange={(v) => !created && set('tts', v)} />
+          <Toggle label="Waiting room for new participants" hint="You admit people before they enter." checked={f.waitingRoom} disabled={!!created} onChange={(v) => set('waitingRoom', v)} />
+          <Toggle label="Enable text-to-speech for accepted sentences" checked={f.tts} disabled={!!created} onChange={(v) => set('tts', v)} />
           <div>
-            <Toggle label="Record transcript" checked={f.recording} onChange={(v) => !created && set('recording', v)} />
+            <Toggle label="Record transcript" checked={f.recording} disabled={!!created} onChange={(v) => set('recording', v)} />
             <p className={`notice ${f.recording ? 'ok' : 'warn'} small`} style={{ marginTop: '.4rem' }}>
               {f.recording ? 'The transcript is stored, so summaries, the AI assistant and publishing are available.' : 'No transcript will be stored. There will be no summary, no AI assistant, and nothing to publish for this meeting.'}
             </p>
@@ -64,14 +69,9 @@ export default function CreateMeeting() {
           </div>
         </form>
         <div className="stack">
-          <section className="card" aria-live="polite"><h2>Room code</h2>
-            {created ? (<>
-              <p style={{ fontSize: '1.9rem', fontWeight: 700, color: 'var(--brand)', margin: 0, letterSpacing: 1 }}>{created.code}</p>
-              <p className="small muted">Share this code or the link to invite people.</p>
-              <button className="btn block" onClick={() => { navigator.clipboard?.writeText(link); setCopied(true); }}><Icon name="link" /> {copied ? 'Link copied' : 'Copy link'}</button>
-              <button className="btn primary block" style={{ marginTop: '.6rem' }} onClick={enter}>Enter live room</button>
-            </>) : <p className="muted">Your room code appears here after the meeting is created.</p>}
-          </section>
+          {created ? <MeetingReadyCard code={created.code} onEnter={enter} /> : (
+            <section className="card"><h2>Room code</h2><p className="muted">Your room code appears here after the meeting is created.</p></section>
+          )}
           <section className="notice ok"><strong><Icon name="shield" /> How review works</strong><p style={{ margin: '.3rem 0 0' }}>Each signer reviews generated sentences privately. They enter the shared transcript when accepted, or when the countdown ends.</p></section>
         </div>
       </div>

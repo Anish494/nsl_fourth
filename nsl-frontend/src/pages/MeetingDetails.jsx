@@ -1,74 +1,101 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import Transcript from '../components/Transcript.jsx';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
+import ConfirmDialog from '../components/ConfirmDialog.jsx';
 import Icon from '../components/Icon.jsx';
-import { Badge, Empty, Modal, Skeleton, download, fmtDate, fmtMin, transcriptText } from '../components/ui.jsx';
-import { generateSummary, getMeeting, publishMeeting } from '../services/api.js';
-
-const TYPES = [['short', 'Short'], ['detailed', 'Detailed'], ['keypoints', 'Key points'], ['decisions', 'Decisions'], ['actions', 'Action items']];
+import SummaryPanel from '../components/SummaryPanel.jsx';
+import TranscriptTools from '../components/TranscriptTools.jsx';
+import { PublishedBanner } from '../components/lifecycle.jsx';
+import { Badge, Empty, Skeleton, download, fmtDate, fmtMin, transcriptText } from '../components/ui.jsx';
+import { useAuth } from '../context/AuthContext.jsx';
+import { useToast } from '../context/ToastContext.jsx';
+import { deleteMessage, editMessage, getMeeting, publishMeeting, unpublishMeeting } from '../services/api.js';
+import { NotFoundView } from './ServerError.jsx';
 
 export default function MeetingDetails() {
   const { id } = useParams();
   const [params] = useSearchParams();
-  const nav = useNavigate();
+  const { user } = useAuth();
+  const { toast } = useToast();
   const [m, setM] = useState(undefined);
   const [active, setActive] = useState(params.get('msg'));
-  const [type, setType] = useState('short');
-  const [state, setState] = useState('idle'); // idle | loading | error
-  const [error, setError] = useState('');
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [justPublished, setJustPublished] = useState(false);
   useEffect(() => { getMeeting(id).then(setM); }, [id]);
 
-  if (m === undefined) return <Skeleton lines={6} />;
-  if (!m) return <div className="center"><h1>Meeting not found</h1><Link className="btn" to="/history">Back to history</Link></div>;
-  const selected = m.transcript.find((t) => t.id === active);
-  const canPublish = m.visibility === 'public' && !m.published && m.status !== 'live';
+  if (m === undefined) return <Skeleton lines={6} label="Loading meeting" />;
+  if (!m || !m.myRole) return <NotFoundView signedIn />;
 
-  async function generate() {
-    setState('loading');
-    setError('');
-    try { const text = await generateSummary(m.id, type); setM({ ...m, summary: { ...m.summary, [type]: text } }); setState('idle'); } catch (e) { setError(e.message); setState('error'); }
-  }
+  const isHost = m.myRole === 'host';
+  const canModerate = isHost || m.myRole === 'moderator';
+  const lines = m.transcript.filter((t) => !t.removed);
+  const publishBlocker = m.published ? 'Already published'
+    : m.visibility !== 'public' ? 'Only public meetings can be published. Change visibility in settings first.'
+      : m.status === 'live' ? 'End the meeting before publishing it.'
+        : !lines.length ? 'There is no transcript to publish.' : !isHost ? 'Only the host can publish.' : '';
+
+  // Applies a changed message to local state; returns false on error so the editor stays open
+  const apply = (fn) => async (...args) => {
+    try {
+      const msg = await fn(...args);
+      setM((cur) => ({ ...cur, transcriptVersion: (cur.transcriptVersion || 0) + 1, transcript: cur.transcript.map((t) => (t.id === msg.id ? msg : t)) }));
+      return true;
+    } catch (e) { toast({ tone: 'error', message: e.message }); return false; }
+  };
+
   async function publish() {
     setBusy(true);
-    try { setM(await publishMeeting(m.id)); setConfirm(false); } catch (e) { setError(e.message); }
+    try { setM(await publishMeeting(m.id)); setConfirm(false); setJustPublished(true); } catch (e) { toast({ tone: 'error', message: e.message }); }
     setBusy(false);
+  }
+  async function unpublish() {
+    setBusy(true);
+    try { setM(await unpublishMeeting(m.id)); setJustPublished(false); toast({ message: 'Unpublished. The public page and public AI no longer work.' }); return true; } catch (e) { toast({ tone: 'error', message: e.message }); return false; } finally { setBusy(false); }
   }
 
   return (
     <div className="stack">
       <p className="small"><Link to="/history">History</Link> / {m.title}</p>
       <div className="row spread">
-        <div><h1>{m.title} {m.published ? <Badge tone="blue"><Icon name="globe" size={12} /> Published</Badge> : <Badge><Icon name="lock" size={12} /> {m.visibility === 'public' ? 'Public (unpublished)' : 'Private'}</Badge>}</h1>
-          <p className="muted">{fmtDate(m.date)} · {fmtMin(m.minutes)} · {m.participants} participants · Host: {m.host}</p></div>
+        <div><h1>{m.title} {m.published ? <Badge tone="blue"><Icon name="globe" size={12} /> Published</Badge> : <Badge><Icon name="lock" size={12} /> {m.visibility === 'public' ? 'Public (unpublished)' : 'Private'}</Badge>}{m.status === 'live' && <> <Badge tone="red">Live</Badge></>}</h1>
+          <p className="muted">{fmtDate(m.date)} · {fmtMin(m.minutes)} · {m.people.length} participants · Host: {m.host}</p></div>
         <div className="row">
+          {isHost && <Link className="btn" to={`/meetings/${m.id}/settings`}><Icon name="cog" /> Settings</Link>}
           <Link className="btn" to={`/assistant?meeting=${m.id}`}><Icon name="ai" /> Ask AI</Link>
           <button className="btn" onClick={() => download(`${m.title}.txt`, transcriptText(m))}><Icon name="download" /> Export</button>
-          <button className="btn primary" disabled={!canPublish} title={canPublish ? '' : m.published ? 'Already published' : 'Only ended public meetings can be published'} onClick={() => setConfirm(true)}><Icon name="globe" /> Publish</button>
+          {m.published && isHost
+            ? <button className="btn" onClick={() => setJustPublished(true)}><Icon name="globe" /> Public page</button>
+            : <button className="btn primary" disabled={!!publishBlocker} title={publishBlocker} aria-describedby={publishBlocker ? 'pub-why' : undefined} onClick={() => setConfirm(true)}><Icon name="globe" /> Publish</button>}
         </div>
       </div>
-      {error && state !== 'error' && <div className="notice bad" role="alert">{error}</div>}
-      <div className="grid" style={{ gridTemplateColumns: 'minmax(0,1.6fr) minmax(0,1fr)' }}>
-        <section className="card"><h2>Transcript <span className="muted small" style={{ fontWeight: 400 }}>· chronological · {m.transcript.length} sentences</span></h2>
-          {selected && <p className="notice small">Selected: <strong>{selected.speaker}</strong> at {selected.time}</p>}
-          {m.recording ? <Transcript messages={m.transcript} activeId={active} onSelect={(t) => setActive(t.id)} /> : <Empty title="Transcript recording was off">No transcript was stored for this meeting.</Empty>}
+      {publishBlocker && !m.published && isHost && <p id="pub-why" className="small muted" style={{ marginTop: '-.6rem' }}>{publishBlocker}</p>}
+
+      {m.published && justPublished && <PublishedBanner meeting={m} onUnpublish={unpublish} busy={busy} />}
+
+      <div className="grid" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))', alignItems: 'start' }}>
+        <section className="card"><h2>Transcript <span className="muted small" style={{ fontWeight: 400 }}>· chronological · {lines.length} sentences</span></h2>
+          {m.recording ? (
+            <TranscriptTools messages={m.transcript} people={m.people.map((p) => p.name)} activeId={active} onSelect={(t) => setActive(t.id)}
+              canEdit={(t) => canModerate || t.speaker === user?.name} canReattribute={canModerate} canSeeHistory={canModerate}
+              onEdit={apply((mid, text) => editMessage(m.id, mid, { text }, user.name))}
+              onChangeSpeaker={apply((mid, speaker) => editMessage(m.id, mid, { speaker }, user.name))}
+              onDelete={apply((mid) => deleteMessage(m.id, mid, user.name))}
+              emptyText="No accepted messages were recorded in this meeting." />
+          ) : <Empty icon="doc" title="Transcript recording was off">No transcript was stored for this meeting.</Empty>}
         </section>
         <section className="card stack"><h2>AI summary</h2>
-          <p className="small muted">Created only when you request it. Nothing is generated automatically.</p>
-          <div className="chips" role="tablist" aria-label="Summary type">{TYPES.map(([k, l]) => <button key={k} role="tab" aria-selected={type === k} className="chip" onClick={() => { setType(k); setState('idle'); }}>{l}</button>)}</div>
-          {state === 'loading' ? <div className="empty"><Skeleton lines={3} /><span className="small">Generating summary…</span></div>
-            : m.summary[type] ? <div><p style={{ whiteSpace: 'pre-line' }}>{m.summary[type]}</p><p className="small muted">Demo summary generated on request.</p></div>
-            : <Empty title={`No ${TYPES.find((t) => t[0] === type)[1].toLowerCase()} summary yet`}>Select a type, then generate when ready.</Empty>}
-          {state === 'error' && <div className="notice bad" role="alert">{error}</div>}
-          <button className="btn primary" disabled={state === 'loading' || !m.recording} onClick={generate}><Icon name="ai" /> {m.summary[type] ? 'Regenerate summary' : 'Generate Summary'}</button>
-          {!m.recording && <p className="small muted">Summaries need a stored transcript.</p>}
+          <p className="small muted" style={{ margin: 0 }}>Created only when you request it. Nothing is generated automatically.</p>
+          <SummaryPanel meeting={m} user={user} initialType={params.get('tab') === 'summary' ? Object.keys(m.summary)[0] || 'short' : 'short'}
+            onChange={(summary) => setM((cur) => ({ ...cur, summary }))} onSource={(sid) => setActive(sid)} />
         </section>
       </div>
-      {confirm && <Modal title="Publish this meeting?" onClose={() => setConfirm(false)} actions={<><button className="btn" onClick={() => setConfirm(false)}>Cancel</button><button className="btn primary" disabled={busy} onClick={publish}>{busy ? 'Publishing…' : 'Publish'}</button></>}>
-        <p>Anyone, including guests who are not signed in, will be able to read the transcript and ask the AI about it.</p>
-        <p className="notice warn small">Only sentences from people who consented to publishing should be included. Check the transcript first.</p>
-      </Modal>}
+
+      {confirm && (
+        <ConfirmDialog title="Publish this meeting?" confirmLabel="Publish" busy={busy} onCancel={() => setConfirm(false)} onConfirm={publish}>
+          <p>Anyone, including guests who are not signed in, will be able to read the transcript with speaker names and ask the AI about it. Participants are notified.</p>
+          <p className="notice warn small">Only sentences from people who consented to publishing should be included. Check the transcript first: removed messages stay as placeholders.</p>
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Field } from '../components/ui.jsx';
+import GoogleButton from '../components/GoogleButton.jsx';
 import Logo from '../components/Logo.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
@@ -10,10 +11,13 @@ const strength = (p) => {
 };
 
 export default function SignUp() {
-  const { signUp } = useAuth();
+  const { signUp, signInWithGoogle } = useAuth();
   const nav = useNavigate();
   const [f, setF] = useState({ name: '', email: '', password: '', role: 'Signer', terms: false });
   const [errs, setErrs] = useState({});
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
   const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
 
   async function submit(e) {
@@ -24,9 +28,18 @@ export default function SignUp() {
     if (f.password.length < 8) er.password = 'Use at least 8 characters.';
     if (!f.terms) er.terms = 'Please accept the terms to continue.';
     setErrs(er);
+    setError('');
     if (Object.keys(er).length) return;
-    await signUp(f);
-    nav('/dashboard');
+    setBusy(true);
+    try { await signUp(f); nav('/dashboard'); } catch (err) { setError(err.message); }
+    setBusy(false);
+  }
+
+  async function google(credential) {
+    setError('');
+    setBusy(true);
+    try { await signInWithGoogle(credential); nav('/dashboard'); } catch (err) { setError(err.message); }
+    setBusy(false);
   }
 
   return (
@@ -36,6 +49,10 @@ export default function SignUp() {
       <div className="form"><div className="stack">
         <h1>Create your account</h1>
         <p className="muted">Already registered? <Link to="/signin">Sign in</Link></p>
+        {error && <div className="notice bad" role="alert">{error}</div>}
+        {note && <div className="notice" role="status">{note}</div>}
+        <GoogleButton text="signup_with" onCredential={google} onError={setNote} />
+        <p className="small muted" style={{ textAlign: 'center', margin: 0 }}>or with email</p>
         <form className="stack" onSubmit={submit} noValidate>
           <Field label="Full name" error={errs.name}>{(p) => <input {...p} type="text" autoComplete="name" value={f.name} onChange={(e) => set('name', e.target.value)} />}</Field>
           <Field label="Email" error={errs.email}>{(p) => <input {...p} type="email" autoComplete="email" value={f.email} onChange={(e) => set('email', e.target.value)} />}</Field>
@@ -46,7 +63,7 @@ export default function SignUp() {
             <p className="hint">This is only a preference. You can use every feature whichever you choose.</p>
           </fieldset>
           <div><label className="row" style={{ fontWeight: 400 }}><input type="checkbox" checked={f.terms} onChange={(e) => set('terms', e.target.checked)} /> I agree to the Terms and Privacy Policy</label>{errs.terms && <div className="err" role="alert">{errs.terms}</div>}</div>
-          <button className="btn primary block">Create account</button>
+          <button className="btn primary block" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}</button>
         </form>
       </div></div>
     </div>

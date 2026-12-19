@@ -24,6 +24,7 @@ import { toLine } from '../services/adapters.js';
 import { isReal } from '../services/backend.js';
 import { pinFor } from '../services/creds.js';
 import { wsUrl } from '../services/http.js';
+import { getToken } from '../services/session.js';
 import { useLandmarks } from '../sign/useLandmarks.js';
 import { clearLandmarks, drawLandmarks } from '../sign/drawLandmarks.js';
 import { startDictation } from '../services/speech.js';
@@ -143,7 +144,7 @@ function Room({ initial }) {
   useEffect(() => {
     // Recognition needs the camera: nothing is recognised while permission is pending or blocked
     if (mode !== 'sign' || !cameraOn || camera.status !== 'ready') return undefined;
-    const url = signSocketUrl(realMode ? CONFIG.signWsUrl : '', { meeting: join.signMeeting || meeting.id, pin: join.signPin || pinFor(join.signMeeting || meeting.id) });
+    const url = signSocketUrl(realMode ? CONFIG.signWsUrl : '', { meeting: join.signMeeting || meeting.id, pin: join.signPin || pinFor(join.signMeeting || meeting.id), token: realMode ? getToken() : '' });
     const c = new SignClient({ url, onEvent: onSignEvent });
     client.current = c;
     setRec((r) => ({ ...r, connection: null, reason: '', words: [], confs: [], lows: [] }));

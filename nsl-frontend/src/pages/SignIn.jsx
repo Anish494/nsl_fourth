@@ -3,10 +3,11 @@ import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Field } from '../components/ui.jsx';
 import Logo from '../components/Logo.jsx';
 import Icon from '../components/Icon.jsx';
+import GoogleButton from '../components/GoogleButton.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 
 export default function SignIn() {
-  const { signIn } = useAuth();
+  const { signIn, signInWithGoogle } = useAuth();
   const nav = useNavigate();
   const loc = useLocation();
   const [f, setF] = useState({ email: '', password: '', keep: true });
@@ -19,7 +20,14 @@ export default function SignIn() {
     e.preventDefault();
     setError('');
     setBusy(true);
-    try { await signIn(f.email, f.password); nav(loc.state?.from || '/dashboard', { replace: true }); } catch (err) { setError(err.message); }
+    try { await signIn(f.email, f.password, f.keep); nav(loc.state?.from || '/dashboard', { replace: true }); } catch (err) { setError(err.message); }
+    setBusy(false);
+  }
+
+  async function google(credential) {
+    setError('');
+    setBusy(true);
+    try { await signInWithGoogle(credential, f.keep); nav(loc.state?.from || '/dashboard', { replace: true }); } catch (err) { setError(err.message); }
     setBusy(false);
   }
 
@@ -42,9 +50,8 @@ export default function SignIn() {
           <div className="row spread"><label className="row" style={{ margin: 0, fontWeight: 400 }}><input type="checkbox" checked={f.keep} onChange={(e) => setF({ ...f, keep: e.target.checked })} /> Keep me signed in</label><button type="button" className="btn ghost sm" onClick={() => setNote('Password reset is not connected yet.')}>Forgot?</button></div>
           <button className="btn primary block" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
         </form>
-        <button className="btn block" onClick={() => setNote('Google sign-in is not connected yet.')}>Continue with Google</button>
+        <GoogleButton onCredential={google} onError={setNote} />
         <Link className="btn ghost block" to="/join"><Icon name="join" /> Join a meeting as guest</Link>
-        <p className="small muted">Demo: any email address and a password of at least 6 characters.</p>
       </div></div>
     </div>
   );

@@ -28,9 +28,11 @@ const CLOSE_REASONS = {
 };
 
 // VITE_SIGN_WS_URL may contain {meeting} and {pin}, e.g. ws://127.0.0.1:8000/ws/meetings/{meeting}/sign?pin={pin}
-export function signSocketUrl(template, { meeting, pin }) {
+// When signed in, the session token is added too (&token=...), so a participant without the PIN can still sign
+export function signSocketUrl(template, { meeting, pin, token }) {
   if (!template) return '';
-  return template.replaceAll('{meeting}', encodeURIComponent(meeting ?? '')).replaceAll('{pin}', encodeURIComponent(pin ?? ''));
+  const url = template.replaceAll('{meeting}', encodeURIComponent(meeting ?? '')).replaceAll('{pin}', encodeURIComponent(pin ?? ''));
+  return token ? `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}` : url;
 }
 
 export class SignClient {

@@ -1,19 +1,17 @@
 // Real implementations of the api.js functions, against the FastAPI backend (nsl-platform).
 // api.js sends a call here when the meeting id is numeric (a backend meeting); mock ids like 'live1' stay mock.
-// Write actions need the meeting's moderator PIN, which this browser has only for meetings it created.
+// Permissions come from the signed-in account (bearer token) or, for guests, the moderator PIN this browser holds.
 import { toAnswer, toLine, toMeeting, toPublic, toSummary } from './adapters.js';
 import { credsFor, forget, myMeetingIds, pinFor, remember } from './creds.js';
 import { ApiError } from './errors.js';
 import { request } from './http.js';
+import { getToken } from './session.js';
 
 export const isReal = (id) => /^\d+$/.test(String(id ?? ''));
 const NOT_YET = "This isn't available for backend meetings yet.";
 
-function needPin(id, what) {
-  const pin = pinFor(id);
-  if (!pin) throw new ApiError(`Only the host can ${what} in this meeting for now.`, 403);
-  return pin;
-}
+// The server decides who may do what (the signed-in account, or the PIN for guests); send the PIN when this browser has one
+const pinOf = (id) => pinFor(id) || undefined;
 
 const randomPin = () => String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
 
@@ -32,10 +30,10 @@ export async function getMeeting(id) {
   }
 }
 
-// "My meetings": the ones this browser created or joined
+// "My meetings": the ones this browser created or joined, plus (when signed in) the account's own and joined meetings
 export async function listMeetings() {
   const ids = myMeetingIds();
-  if (!ids.length) return [];
+  if (!ids.length && !getToken()) return [];
   const rows = await request(`/meetings?ids=${ids.join(',')}`);
   const found = new Set(rows.map((m) => String(m.id)));
   ids.filter((id) => !found.has(id)).forEach(forget); // deleted on the server
@@ -78,23 +76,23 @@ const SETTINGS = { title: 'title', description: 'description', visibility: 'visi
 export async function updateMeeting(id, patch) {
   const body = {};
   for (const [ui, api] of Object.entries(SETTINGS)) if (patch[ui] !== undefined) body[api] = ui === 'countdown' ? Number(patch[ui]) : patch[ui];
-  await request(`/meetings/${id}`, { method: 'PATCH', body, pin: needPin(id, 'change settings') });
+  await request(`/meetings/${id}`, { method: 'PATCH', body, pin: pinOf(id) });
   return getMeeting(id);
 }
 
 export async function deleteMeeting(id) {
-  await request(`/meetings/${id}`, { method: 'DELETE', pin: needPin(id, 'delete the meeting') });
+  await request(`/meetings/${id}`, { method: 'DELETE', pin: pinOf(id) });
   forget(id);
   return true;
 }
 
-const action = (path, what) => async (id) => {
-  await request(`/meetings/${id}/${path}`, { method: 'POST', pin: needPin(id, what) });
+const action = (path) => async (id) => {
+  await request(`/meetings/${id}/${path}`, { method: 'POST', pin: pinOf(id) });
   return getMeeting(id);
 };
-export const endMeeting = action('end', 'end the meeting');
-export const publishMeeting = action('publish', 'publish');
-export const unpublishMeeting = action('unpublish', 'unpublish');
+export const endMeeting = action('end');
+export const publishMeeting = action('publish');
+export const unpublishMeeting = action('unpublish');
 
 /* ---------- Participants ---------- */
 
@@ -106,23 +104,23 @@ export async function addParticipant(id, { handle, role }) {
   const h = handle.trim();
   if (!EMAIL.test(h) && !USERNAME.test(h)) throw new ApiError('Enter an email address or a SanketSetu username.');
   const name = (h.includes('@') && !h.startsWith('@') ? h.split('@')[0] : h.replace(/^@/, '')).replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  await request(`/meetings/${id}/participants`, { method: 'POST', body: { name, role: role === 'moderator' ? 'moderator' : 'participant' }, pin: needPin(id, 'add people') });
+  await request(`/meetings/${id}/participants`, { method: 'POST', body: { name, role: role === 'moderator' ? 'moderator' : 'participant' }, pin: pinOf(id) });
   return getMeeting(id);
 }
 
 export async function renameParticipant(id, pid, name) {
   if (!name.trim()) throw new ApiError('Enter a name.');
-  await request(`/meetings/${id}/participants/${pid}`, { method: 'PUT', body: { name: name.trim() }, pin: needPin(id, 'rename people') });
+  await request(`/meetings/${id}/participants/${pid}`, { method: 'PUT', body: { name: name.trim() }, pin: pinOf(id) });
   return getMeeting(id);
 }
 
-const participantAction = (verb, method, what) => async (id, pid) => {
-  await request(`/meetings/${id}/participants/${pid}${verb ? `/${verb}` : ''}`, { method, pin: needPin(id, what) });
+const participantAction = (verb, method) => async (id, pid) => {
+  await request(`/meetings/${id}/participants/${pid}${verb ? `/${verb}` : ''}`, { method, pin: pinOf(id) });
   return getMeeting(id);
 };
-export const removeParticipant = participantAction('', 'DELETE', 'remove people');
-export const admitParticipant = participantAction('admit', 'POST', 'admit people');
-export const denyParticipant = participantAction('deny', 'POST', 'deny requests');
+export const removeParticipant = participantAction('', 'DELETE');
+export const admitParticipant = participantAction('admit', 'POST');
+export const denyParticipant = participantAction('deny', 'POST');
 
 export async function notYet() { throw new ApiError(NOT_YET, 501); }
 
@@ -173,10 +171,10 @@ export async function cancelJoin(requestId) {
 
 /* ---------- Transcript messages ---------- */
 
-// PIN-only posting: the server attributes the message to the meeting's current speaker
+// Signed-in admitted participants post as themselves; with only the PIN the server uses the meeting's current speaker
 export async function postMessage(id, { text, source, clientId }) {
   const msg = await request(`/meetings/${id}/messages`, {
-    method: 'POST', body: { text, source, client_id: clientId }, pin: needPin(id, 'post messages'),
+    method: 'POST', body: { text, source, client_id: clientId }, pin: pinOf(id),
   });
   return toLine(msg);
 }
@@ -187,7 +185,7 @@ export async function hasClientMessage(id, clientId) {
 }
 
 export async function editMessage(id, msgId, changes) {
-  const pin = needPin(id, 'edit messages');
+  const pin = pinOf(id);
   const body = {};
   if (changes.text !== undefined) {
     if (!changes.text.trim()) throw new ApiError('A message cannot be empty. Delete it instead.');
@@ -204,18 +202,18 @@ export async function editMessage(id, msgId, changes) {
 }
 
 export async function deleteMessage(id, msgId) {
-  return toLine(await request(`/meetings/${id}/messages/${msgId}`, { method: 'DELETE', pin: needPin(id, 'delete messages') }));
+  return toLine(await request(`/meetings/${id}/messages/${msgId}`, { method: 'DELETE', pin: pinOf(id) }));
 }
 
 export async function composeSentence(id, words) {
-  return request(`/meetings/${id}/messages/compose`, { method: 'POST', body: { words }, pin: needPin(id, 'compose sentences') });
+  return request(`/meetings/${id}/messages/compose`, { method: 'POST', body: { words }, pin: pinOf(id) });
 }
 
 /* ---------- Summaries and the AI assistant ---------- */
 
 // The server does the work in one call; the steps only show progress while waiting
 export async function generateSummary(id, type, { signal, onStep, by } = {}) {
-  const pin = needPin(id, 'generate summaries');
+  const pin = pinOf(id);
   onStep?.(0);
   const timers = [setTimeout(() => onStep?.(1), 700), setTimeout(() => onStep?.(2), 1600)];
   try {

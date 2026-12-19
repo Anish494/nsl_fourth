@@ -48,9 +48,9 @@ class Caller:
 
     @property
     def role(self) -> str | None:
-        if self.me is not None:
+        if self.me is not None and (self.me.role != "participant" or not self.moderator):
             return self.me.role
-        return "host" if self.moderator else None
+        return "host" if self.moderator else ("participant" if self.me is not None else None)
 
 
 def caller_for(db: Session, meeting: Meeting, pin: str | None, user: User | None) -> Caller:

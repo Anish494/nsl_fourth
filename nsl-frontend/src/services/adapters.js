@@ -24,13 +24,13 @@ export const toLine = (msg) => ({
   history: [], // the backend does not keep an edit history yet
 });
 
-const toPerson = (p, myName) => ({
+const toPerson = (p, myId, myName) => ({
   id: p.id,
   name: p.name,
   role: p.role,
   mode: p.mode,
   email: '',
-  me: !!myName && p.name === myName,
+  me: myId != null ? p.id === myId : !!myName && p.name === myName,
   mutedByHost: false,
   voiceRep: null,
 });
@@ -50,7 +50,7 @@ export const toSummary = (s) => ({
 const summariesOf = (m) => Object.fromEntries(Object.entries(m.summaries || {}).map(([k, v]) => [k, toSummary(v)]));
 const minutesOf = (m) => Math.max(0, Math.floor(((m.ended_at ? new Date(m.ended_at) : new Date()) - new Date(m.created_at)) / 60000));
 
-// myRole: the PIN makes you the host; having joined makes you a participant; otherwise no role
+// myRole: the server's answer for the signed-in account; otherwise the PIN makes you the host and having joined makes you a participant
 export function toMeeting(m, messages, creds) {
   const created = new Date(m.created_at);
   const summary = summariesOf(m);
@@ -66,7 +66,7 @@ export function toMeeting(m, messages, creds) {
     status: m.status,
     published: m.published,
     publishedAt: m.published_at,
-    myRole: m.is_moderator ? 'host' : creds ? 'participant' : null,
+    myRole: m.my_role || (m.is_moderator ? 'host' : creds ? 'participant' : null),
     participants: m.participants.length,
     date: localDate(created),
     datetime: localDateTime(created),
@@ -80,7 +80,7 @@ export function toMeeting(m, messages, creds) {
     hasSummary: Object.keys(summary).length > 0,
     transcriptVersion: m.transcript_version,
     sentences: m.message_count,
-    people: m.participants.map((p) => toPerson(p, creds?.name)),
+    people: m.participants.map((p) => toPerson(p, m.my_participant_id, creds?.name)),
     waiting: m.waiting.map((w) => ({ id: w.id, name: w.name, detail: w.detail })),
     transcript: messages ? messages.map(toLine) : undefined,
   };

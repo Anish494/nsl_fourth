@@ -13,6 +13,9 @@ export const pinFor = (id) => credsFor(id)?.pin || sessionStorage.getItem(`pin:$
 
 export const myMeetingIds = () => Object.keys(read());
 
+// Meetings this browser holds a PIN for, so they can be linked to the account after signing in
+export const pinnedMeetings = () => Object.entries(read()).filter(([, c]) => c.pin).map(([id, c]) => ({ id: Number(id), pin: c.pin }));
+
 // Merges, so joining your own meeting never drops its PIN
 export function remember(id, data) {
   const all = read();

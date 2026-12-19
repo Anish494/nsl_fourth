@@ -12,6 +12,11 @@ pydantic==2.14.4
 python-dotenv==1.2.4
 PyYAML==6.0.5
 
+# Accounts: password hashing and Google ID token checks
+bcrypt==5.1.0
+google-auth==2.63.7
+requests==2.34.2
+
 # Sign recognition
 torch==2.15.0
 numpy==1.26.4

@@ -88,7 +88,9 @@ class MeetingOut(BaseModel):
     transcript_version: int
     message_count: int                    # messages that are not removed
     summaries: dict
-    is_moderator: bool                    # the request carried this meeting's moderator PIN
+    is_moderator: bool                    # the caller may moderate: PIN, owner, or signed-in host/moderator
+    my_role: str | None                   # host | moderator | participant | None, for the caller
+    my_participant_id: int | None         # the caller's participant row, when signed in and in the meeting
     created_at: UTCDatetime
     ended_at: UTCDatetime | None
     published_at: UTCDatetime | None
@@ -182,6 +184,66 @@ class JoinStatus(BaseModel):
 class SummaryRequest(BaseModel):
     type: SummaryType
     by: str = Field(default="Host", max_length=100)
+
+
+EMAIL_PATTERN = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+UserRole = Literal["Signer", "Hearing", "Interpreter"]
+
+
+class RegisterIn(BaseModel):
+    model_config = {"str_strip_whitespace": True}
+
+    name: str = Field(min_length=1, max_length=100)
+    email: str = Field(pattern=EMAIL_PATTERN, max_length=254)
+    password: str = Field(min_length=8, max_length=72)     # bcrypt uses at most 72 bytes
+    role: UserRole = "Signer"
+
+
+class LoginIn(BaseModel):
+    model_config = {"str_strip_whitespace": True}
+
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=72)
+
+
+class GoogleIn(BaseModel):
+    credential: str = Field(min_length=10, max_length=4096)  # the ID token from Google's button
+
+
+class ProfileUpdate(BaseModel):
+    model_config = {"str_strip_whitespace": True}
+
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    name_deva: str | None = Field(default=None, max_length=100)
+    email: str | None = Field(default=None, pattern=EMAIL_PATTERN, max_length=254)
+    role: UserRole | None = None
+    location: str | None = Field(default=None, max_length=100)
+
+
+class UserOut(BaseModel):
+    id: int
+    name: str
+    name_deva: str
+    email: str
+    role: str
+    location: str
+    picture: str
+    has_password: bool
+    google: bool
+
+
+class AuthOut(BaseModel):
+    token: str
+    user: UserOut
+
+
+class ClaimItem(BaseModel):
+    id: int
+    pin: str = Field(max_length=32)
+
+
+class ClaimIn(BaseModel):
+    meetings: list[ClaimItem] = Field(max_length=200)
 
 
 class AskRequest(BaseModel):

@@ -1,13 +1,15 @@
 import json
 import secrets
+from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from app import rag
+from app.accounts import current_user
 from app.database import get_db
-from app.models import Meeting, Message, Participant, utcnow
+from app.models import Meeting, Message, Participant, User, utcnow
 from app.schemas import (
     MeetingCreate,
     MeetingOut,
@@ -36,16 +38,59 @@ def has_pin(meeting: Meeting, pin: str | None) -> bool:
     return bool(pin) and check_pin(pin, meeting.pin_hash)
 
 
-def require_moderator(
+@dataclass
+class Caller:
+    """Who is calling, for one meeting. Each route decides which meeting states it allows."""
+    meeting: Meeting
+    user: User | None
+    me: Participant | None     # the signed-in user's admitted participant row in this meeting
+    moderator: bool            # PIN, owner, or signed-in host/moderator
+
+    @property
+    def role(self) -> str | None:
+        if self.me is not None:
+            return self.me.role
+        return "host" if self.moderator else None
+
+
+def caller_for(db: Session, meeting: Meeting, pin: str | None, user: User | None) -> Caller:
+    me = None
+    if user is not None:
+        me = db.scalar(select(Participant).where(
+            Participant.meeting_id == meeting.id, Participant.user_id == user.id, Participant.status == "admitted",
+        ))
+    moderator = (
+        has_pin(meeting, pin)
+        or (user is not None and meeting.owner_id == user.id)
+        or (me is not None and me.role in ("host", "moderator"))
+    )
+    return Caller(meeting, user, me, moderator)
+
+
+def get_caller(
     meeting_id: int,
-    x_moderator_pin: str = Header(),
+    x_moderator_pin: str | None = Header(default=None),
+    user: User | None = Depends(current_user),
     db: Session = Depends(get_db),
-) -> Meeting:
-    """Only checks the PIN. Each route decides which meeting states it allows."""
-    meeting = get_meeting_or_404(db, meeting_id)
-    if not check_pin(x_moderator_pin, meeting.pin_hash):
-        raise HTTPException(401, "Wrong moderator PIN")
-    return meeting
+) -> Caller:
+    return caller_for(db, get_meeting_or_404(db, meeting_id), x_moderator_pin, user)
+
+
+def require_moderator(caller: Caller = Depends(get_caller)) -> Meeting:
+    if not caller.moderator:
+        if caller.user is None:
+            raise HTTPException(401, "Sign in as the host or a moderator to do this.")
+        raise HTTPException(403, "Only the host or a moderator can do this.")
+    return caller.meeting
+
+
+def require_member(caller: Caller = Depends(get_caller)) -> Caller:
+    """Moderators, and signed-in people who were admitted to the meeting."""
+    if not caller.moderator and caller.me is None:
+        if caller.user is None:
+            raise HTTPException(401, "Sign in to take part in this meeting.")
+        raise HTTPException(403, "You are not a participant of this meeting.")
+    return caller
 
 
 def ensure_live(meeting: Meeting):
@@ -65,7 +110,9 @@ def message_count(db: Session, meeting_id: int) -> int:
     ) or 0
 
 
-def meeting_out(db: Session, meeting: Meeting, moderator: bool = False) -> MeetingOut:
+def meeting_out(db: Session, meeting: Meeting, moderator: bool = False, caller: Caller | None = None) -> MeetingOut:
+    if caller is not None:
+        moderator = caller.moderator
     people = db.scalars(
         select(Participant).where(Participant.meeting_id == meeting.id).order_by(Participant.id)
     ).all()
@@ -88,6 +135,8 @@ def meeting_out(db: Session, meeting: Meeting, moderator: bool = False) -> Meeti
         message_count=message_count(db, meeting.id),
         summaries=json.loads(meeting.summaries or "{}"),
         is_moderator=moderator,
+        my_role=caller.role if caller is not None else ("host" if moderator else None),
+        my_participant_id=caller.me.id if caller is not None and caller.me is not None else None,
         created_at=meeting.created_at,
         ended_at=meeting.ended_at,
         published_at=meeting.published_at,
@@ -113,8 +162,9 @@ def new_code(db: Session) -> str:
 # ---------- meetings ----------
 
 @router.post("", response_model=MeetingOut, status_code=201)
-def create_meeting(data: MeetingCreate, db: Session = Depends(get_db)):
+def create_meeting(data: MeetingCreate, user: User | None = Depends(current_user), db: Session = Depends(get_db)):
     meeting = Meeting(
+        owner_id=user.id if user else None,
         code=new_code(db),
         title=data.title,
         description=data.description,
@@ -130,37 +180,38 @@ def create_meeting(data: MeetingCreate, db: Session = Depends(get_db)):
     db.flush()
 
     # The host is a participant too, and the default speaker, so the host's messages are attributed to them
-    host = Participant(meeting_id=meeting.id, name=data.host_name, role="host", mode="sign")
+    host = Participant(meeting_id=meeting.id, user_id=user.id if user else None, name=data.host_name, role="host", mode="sign")
     db.add(host)
     db.flush()
     meeting.current_speaker_id = host.id
 
     db.commit()
     db.refresh(meeting)
-    return meeting_out(db, meeting, moderator=True)
+    return meeting_out(db, meeting, caller=caller_for(db, meeting, data.pin, user))
 
 
 @router.get("", response_model=list[MeetingOut])
 def list_meetings(
     ids: str = Query("", description="Comma-separated meeting ids, e.g. 1,4,7"),
+    user: User | None = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    """'My meetings' until accounts exist: the browser sends the ids it created or joined."""
+    """My meetings: those the signed-in user owns or was admitted to, plus the ids this browser sends
+    (meetings it created or joined as a guest)."""
     wanted = [int(x) for x in ids.split(",") if x.strip().isdigit()][:100]
-    if not wanted:
+    conditions = [Meeting.id.in_(wanted)] if wanted else []
+    if user is not None:
+        joined = select(Participant.meeting_id).where(Participant.user_id == user.id, Participant.status == "admitted")
+        conditions += [Meeting.owner_id == user.id, Meeting.id.in_(joined)]
+    if not conditions:
         return []
-    rows = db.scalars(select(Meeting).where(Meeting.id.in_(wanted)).order_by(Meeting.created_at.desc())).all()
-    return [meeting_out(db, m) for m in rows]
+    rows = db.scalars(select(Meeting).where(or_(*conditions)).order_by(Meeting.created_at.desc())).all()
+    return [meeting_out(db, m, caller=caller_for(db, m, None, user)) for m in rows]
 
 
 @router.get("/{meeting_id}", response_model=MeetingOut)
-def get_meeting(
-    meeting_id: int,
-    x_moderator_pin: str | None = Header(default=None),
-    db: Session = Depends(get_db),
-):
-    meeting = get_meeting_or_404(db, meeting_id)
-    return meeting_out(db, meeting, moderator=has_pin(meeting, x_moderator_pin))
+def get_meeting(caller: Caller = Depends(get_caller), db: Session = Depends(get_db)):
+    return meeting_out(db, caller.meeting, caller=caller)
 
 
 @router.patch("/{meeting_id}", response_model=MeetingOut)

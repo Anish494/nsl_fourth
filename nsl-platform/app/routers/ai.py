@@ -2,14 +2,14 @@
 import json
 import logging
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import assistant, rag
 from app.database import get_db
-from app.models import Meeting, Message, utcnow
-from app.routers.meetings import get_meeting_or_404, has_pin, require_moderator
+from app.models import Message, utcnow
+from app.routers.meetings import Caller, get_caller, require_member
 from app.routers.messages import speaker_name
 from app.schemas import AskOut, AskRelated, AskRequest, AskSource, SummaryRequest, _as_utc
 
@@ -22,10 +22,11 @@ UNAVAILABLE = "The AI service is unavailable right now. Your transcript is safe;
 @router.post("/summaries")
 def generate_summary(
     data: SummaryRequest,
-    meeting: Meeting = Depends(require_moderator),
+    caller: Caller = Depends(require_member),
     db: Session = Depends(get_db),
 ):
     """Summaries are only made on request. Removed messages are left out. The result is stored on the meeting."""
+    meeting = caller.meeting
     if not meeting.recording:
         raise HTTPException(400, "Transcript recording was off, so there is nothing to summarise.")
     rows = db.scalars(
@@ -76,18 +77,16 @@ def generate_summary(
 
 @router.post("/ask", response_model=AskOut)
 def ask(
-    meeting_id: int,
     data: AskRequest,
-    x_moderator_pin: str | None = Header(default=None),
+    caller: Caller = Depends(get_caller),
     db: Session = Depends(get_db),
 ):
-    """Published meetings: anyone may ask. Otherwise only PIN holders (until accounts exist)."""
-    meeting = get_meeting_or_404(db, meeting_id)
-    if not meeting.published:
-        if not x_moderator_pin:
-            raise HTTPException(401, "Only the host can ask about a meeting that is not published.")
-        if not has_pin(meeting, x_moderator_pin):
-            raise HTTPException(403, "You don't have access to this meeting's assistant.")
+    """Published meetings: anyone may ask. Otherwise moderators and signed-in participants."""
+    meeting = caller.meeting
+    if not meeting.published and not caller.moderator and caller.me is None:
+        if caller.user is None:
+            raise HTTPException(401, "Sign in to ask about this meeting.")
+        raise HTTPException(403, "You don't have access to this meeting's assistant.")
     if not meeting.recording:
         raise HTTPException(400, "Transcript recording was off, so there is nothing to ask about.")
 

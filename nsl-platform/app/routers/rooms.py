@@ -10,9 +10,10 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.accounts import current_user
 from app.database import get_db
-from app.models import Meeting, Participant
-from app.routers.meetings import has_pin, meeting_out
+from app.models import Meeting, Participant, User
+from app.routers.meetings import caller_for, meeting_out
 from app.schemas import JoinOut, JoinRequest, JoinStatus, MeetingOut
 from app.websocket import manager
 
@@ -27,20 +28,42 @@ def meeting_by_code(db: Session, code: str) -> Meeting:
 
 
 @router.get("/rooms/{code}", response_model=MeetingOut)
-def find_room(code: str, x_moderator_pin: str | None = Header(default=None), db: Session = Depends(get_db)):
+def find_room(
+    code: str,
+    x_moderator_pin: str | None = Header(default=None),
+    user: User | None = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     meeting = meeting_by_code(db, code)
-    return meeting_out(db, meeting, moderator=has_pin(meeting, x_moderator_pin))
+    return meeting_out(db, meeting, caller=caller_for(db, meeting, x_moderator_pin, user))
 
 
 @router.post("/rooms/{code}/join", response_model=JoinOut)
-async def join_room(code: str, data: JoinRequest, db: Session = Depends(get_db)):
+async def join_room(
+    code: str,
+    data: JoinRequest,
+    user: User | None = Depends(current_user),
+    db: Session = Depends(get_db),
+):
     meeting = meeting_by_code(db, code)
     if meeting.status != "live":
         raise HTTPException(404, "This meeting has ended.")
 
-    waiting = meeting.waiting_room
+    def admitted(person: Participant) -> JoinOut:
+        return JoinOut(status="admitted", meeting_id=meeting.id, code=meeting.code, title=meeting.title,
+                       host_name=meeting.host_name, participant_id=person.id)
+
+    # A signed-in user who is already in the meeting (the host, or someone admitted before) goes straight in
+    if user is not None:
+        existing = caller_for(db, meeting, None, user).me
+        if existing is not None:
+            return admitted(existing)
+
+    # The owner skips the waiting room of their own meeting
+    waiting = meeting.waiting_room and not (user is not None and meeting.owner_id == user.id)
     person = Participant(
         meeting_id=meeting.id,
+        user_id=user.id if user else None,
         name=data.name,
         mode=data.mode,
         status="waiting" if waiting else "admitted",

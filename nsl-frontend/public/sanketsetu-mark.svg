@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" role="img" aria-label="SanketSetu mark">
+  <defs>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2D6FA8"/>
+      <stop offset="1" stop-color="#245B91"/>
+    </linearGradient>
+  </defs>
+  <rect width="80" height="80" rx="19" fill="url(#brand)"/>
+  <path d="M24 53V39c0-3 2-5 5-5s5 2 5 5v-9c0-3 2-5 5-5s5 2 5 5v9-13c0-3 2-5 5-5s5 2 5 5v17c0 11-7 18-18 18h-2c-6 0-10-4-10-8Z" fill="none" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M24 51c7-4 15-4 23 0 4 2 8 2 12 0" fill="none" stroke="#8DE0D2" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="24" cy="25" r="3" fill="#8DE0D2"/>
+</svg>

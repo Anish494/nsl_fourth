@@ -1,6 +1,11 @@
-// Mock API. Every function is async and returns plain data, so each body can be replaced with an HTTP call
-// to the FastAPI backend without touching the UI. Rules the real backend must enforce are noted as "Server rule".
+// API used by every page. Every function is async and returns plain data.
+// Backend meetings (numeric ids) go to the FastAPI backend through backend.js; the mock meetings in data.js
+// (ids like 'live1') stay mock, and are only listed while VITE_DEMO is on. Functions with no backend yet
+// (notifications, saved conversations) are mock only. Rules the backend enforces are noted as "Server rule".
+import { CONFIG } from '../config.js';
+import * as B from './backend.js';
 import { MEETINGS, NOTIFICATIONS } from './data.js';
+import { ApiError } from './errors.js';
 
 const wait = (ms = 250) => new Promise((r) => setTimeout(r, ms));
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -15,9 +20,6 @@ const meta = (m) => ({ ...m, transcript: undefined, sentences: valid(m).length, 
 
 export const CODE_PATTERN = /^SKT-\d{4}$/;
 
-class ApiError extends Error {
-  constructor(message, status = 400) { super(message); this.status = status; }
-}
 function find(id) {
   const m = db.find((x) => x.id === id);
   if (!m) throw new ApiError('Meeting not found.', 404);
@@ -30,62 +32,61 @@ const bump = (m) => { m.transcriptVersion = (m.transcriptVersion || 0) + 1; };
 
 /* ---------- Meetings ---------- */
 
+// A backend that can't be reached must not empty the page while demo data is shown
+const realOrEmpty = (p) => p.catch((e) => { console.warn('Backend unavailable:', e.message); return []; });
+
+// Backend list entries have no transcript, so the search covers titles and descriptions only
 export async function listMeetings({ visibility = 'all', query = '', days = 30 } = {}) {
-  await wait();
+  const [real] = await Promise.all([realOrEmpty(B.listMeetings()), wait()]);
   const q = query.trim().toLowerCase();
   const since = Date.now() - days * 86400000;
-  return db
+  const mock = !CONFIG.demo ? [] : db
     .filter((m) => m.myRole)
-    .filter((m) => visibility === 'all' || (visibility === 'published' ? m.published : m.visibility === visibility))
     .filter((m) => !q || m.title.toLowerCase().includes(q) || valid(m).some((t) => t.text.toLowerCase().includes(q)))
-    .filter((m) => new Date(m.date).getTime() >= since || m.status === 'live')
-    .sort((a, b) => b.date.localeCompare(a.date))
     .map(meta);
+  return [...real.filter((m) => !q || `${m.title} ${m.description}`.toLowerCase().includes(q)), ...mock]
+    .filter((m) => visibility === 'all' || (visibility === 'published' ? m.published : m.visibility === visibility))
+    .filter((m) => new Date(m.date).getTime() >= since || m.status === 'live')
+    .sort((a, b) => b.date.localeCompare(a.date));
 }
 
 export async function listPublic({ query = '', topic = 'all', sort = 'newest' } = {}) {
-  await wait();
+  const [real] = await Promise.all([realOrEmpty(B.listPublic()), wait()]);
   const q = query.trim().toLowerCase();
-  return db
+  const mock = !CONFIG.demo ? [] : db
     .filter((m) => m.published)
-    .filter((m) => topic === 'all' || m.topic === topic)
     .filter((m) => !q || [m.title, m.description, ...valid(m).map((t) => `${t.speaker} ${t.text}`)].join(' ').toLowerCase().includes(q))
-    .sort((a, b) => (sort === 'newest' ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)))
     .map(meta);
+  return [...real.filter((m) => !q || `${m.title} ${m.description}`.toLowerCase().includes(q)), ...mock]
+    .filter((m) => topic === 'all' || m.topic === topic)
+    .sort((a, b) => (sort === 'newest' ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)));
 }
 
 export async function getMeeting(id) {
+  if (B.isReal(id)) return B.getMeeting(id);
   await wait(150);
   const m = db.find((x) => x.id === id);
   return m ? clone(m) : null;
 }
 
+// Demo rooms (e.g. SKT-4821) are found in the mock; any other code is looked up on the backend
 export async function findRoom(code) {
   await wait(200);
   const c = (code || '').trim().toUpperCase();
-  const m = CODE_PATTERN.test(c) ? db.find((x) => x.code === c && x.status === 'live') : null;
-  return m ? clone(m) : null;
+  if (!CODE_PATTERN.test(c)) return null;
+  const m = db.find((x) => x.code === c && x.status === 'live');
+  return m ? clone(m) : B.findRoom(c);
 }
 
-// The room code is generated only after the meeting has been created
+// The room code is generated only after the meeting has been created. New meetings are always backend meetings.
 export async function createMeeting(form, host) {
-  await wait(600);
   requireOnline();
-  let code;
-  do code = `SKT-${1000 + Math.floor(Math.random() * 9000)}`; while (db.some((m) => m.code === code));
-  const m = {
-    id: `m${Date.now()}`, code, title: form.title, description: form.description, visibility: form.visibility, published: false,
-    status: 'live', host, myRole: 'host', participants: 1, date: new Date().toISOString().slice(0, 10), datetime: new Date().toISOString().slice(0, 16),
-    minutes: 0, recording: form.recording, countdown: form.countdown, tts: form.tts, waitingRoom: !!form.waitingRoom, topic: 'Community',
-    summary: {}, transcript: [], transcriptVersion: 0, invited: form.invites, waiting: [],
-    people: [{ id: `p${Date.now()}`, name: host, role: 'host', mode: 'sign', email: '', me: true, mutedByHost: false, voiceRep: null }],
-  };
-  db.unshift(m);
-  return clone(m);
+  return B.createMeeting(form, host);
 }
 
 // Server rule: visibility is a setting; it never publishes anything by itself.
 export async function updateMeeting(id, patch) {
+  if (B.isReal(id)) return B.updateMeeting(id, patch);
   await wait(450);
   requireOnline();
   const m = find(id);
@@ -99,6 +100,7 @@ export async function updateMeeting(id, patch) {
 
 // Server rule: check permission before deleting; deletion removes the transcript and summaries permanently.
 export async function deleteMeeting(id) {
+  if (B.isReal(id)) return B.deleteMeeting(id);
   await wait(600);
   requireOnline();
   const m = find(id);
@@ -110,6 +112,7 @@ export async function deleteMeeting(id) {
 
 // Ending saves the transcript and keeps the meeting private until someone explicitly publishes it
 export async function endMeeting(id) {
+  if (B.isReal(id)) return B.endMeeting(id);
   await wait(500);
   requireOnline();
   const m = find(id);
@@ -119,6 +122,7 @@ export async function endMeeting(id) {
 }
 
 export async function publishMeeting(id) {
+  if (B.isReal(id)) return B.publishMeeting(id);
   await wait(500);
   requireOnline();
   const m = find(id);
@@ -134,6 +138,7 @@ export async function publishMeeting(id) {
 // Unpublishing removes the meeting from the public directory and blocks public access to its transcript and AI.
 // Participants keep access, and the content stays in the host's history.
 export async function unpublishMeeting(id) {
+  if (B.isReal(id)) return B.unpublishMeeting(id);
   await wait(500);
   requireOnline();
   const m = find(id);
@@ -146,6 +151,7 @@ export async function unpublishMeeting(id) {
 /* ---------- Participants (page 19) ---------- */
 
 export async function admitParticipant(id, waitingId) {
+  if (B.isReal(id)) return B.admitParticipant(id, waitingId);
   await wait(300);
   const m = find(id); requireManager(m);
   const w = m.waiting.find((x) => x.id === waitingId);
@@ -158,6 +164,7 @@ export async function admitParticipant(id, waitingId) {
 }
 
 export async function denyParticipant(id, waitingId) {
+  if (B.isReal(id)) return B.denyParticipant(id, waitingId);
   await wait(300);
   const m = find(id); requireManager(m);
   m.waiting = m.waiting.filter((x) => x.id !== waitingId);
@@ -170,6 +177,7 @@ const EMAIL = /^\S+@\S+\.\S+$/;
 const USERNAME = /^@?[a-z0-9_.]{3,30}$/i;
 
 export async function addParticipant(id, { handle, role }) {
+  if (B.isReal(id)) return B.addParticipant(id, { handle, role });
   await wait(400);
   const m = find(id); requireManager(m);
   const h = handle.trim();
@@ -182,6 +190,7 @@ export async function addParticipant(id, { handle, role }) {
 
 // Renaming changes the display name everywhere, including earlier transcript lines
 export async function renameParticipant(id, pid, name) {
+  if (B.isReal(id)) return B.renameParticipant(id, pid, name);
   await wait(300);
   const m = find(id);
   const p = m.people.find((x) => x.id === pid);
@@ -196,6 +205,7 @@ export async function renameParticipant(id, pid, name) {
 
 // Server rule: removing someone never deletes or re-attributes their earlier messages
 export async function removeParticipant(id, pid) {
+  if (B.isReal(id)) return B.removeParticipant(id, pid);
   await wait(350);
   const m = find(id); requireManager(m);
   const p = m.people.find((x) => x.id === pid);
@@ -207,6 +217,7 @@ export async function removeParticipant(id, pid) {
 }
 
 export async function setMutedByHost(id, pid, muted) {
+  if (B.isReal(id)) return B.notYet();
   await wait(250);
   const m = find(id); requireManager(m);
   const p = m.people.find((x) => x.id === pid);
@@ -216,6 +227,7 @@ export async function setMutedByHost(id, pid, muted) {
 
 // Voice representation is consent-based: the host can only request it; the signer must accept.
 export async function requestVoiceRep(id, pid, voiceId) {
+  if (B.isReal(id)) return B.notYet();
   await wait(300);
   const m = find(id); requireManager(m);
   const p = m.people.find((x) => x.id === pid);
@@ -225,6 +237,7 @@ export async function requestVoiceRep(id, pid, voiceId) {
 }
 
 export async function respondVoiceRep(id, pid, accept) {
+  if (B.isReal(id)) return B.notYet();
   await wait(300);
   const m = find(id);
   const p = m.people.find((x) => x.id === pid);
@@ -235,11 +248,11 @@ export async function respondVoiceRep(id, pid, accept) {
 
 /* ---------- Joining and the waiting room (page 26) ---------- */
 
-export async function requestJoin(code, name, { signedIn = false } = {}) {
+export async function requestJoin(code, name, { signedIn = false, mode } = {}) {
   await wait(300);
   requireOnline();
   const m = db.find((x) => x.code === code && x.status === 'live');
-  if (!m) throw new ApiError("We couldn't find that room. Check the code and try again.", 404);
+  if (!m) return B.requestJoin(code, name, { mode });
   const isMember = signedIn && m.people.some((p) => p.me);
   if (!m.waitingRoom || isMember) return { status: 'admitted', room: clone(m) };
   const requestId = `r${Date.now()}`;
@@ -251,6 +264,7 @@ export async function requestJoin(code, name, { signedIn = false } = {}) {
 
 // Mock: the host admits the request after a few seconds unless it was already handled
 export async function pollJoin(requestId) {
+  if (B.isServerRequest(requestId)) return B.pollJoin(requestId);
   await wait(500);
   const r = joinRequests.get(requestId);
   if (!r) return { status: 'cancelled' };
@@ -263,6 +277,7 @@ export async function pollJoin(requestId) {
 }
 
 export async function cancelJoin(requestId) {
+  if (B.isServerRequest(requestId)) return B.cancelJoin(requestId);
   await wait(200);
   const r = joinRequests.get(requestId);
   if (r) {
@@ -278,6 +293,7 @@ export async function cancelJoin(requestId) {
 // Server rule: the backend is the authority for transcript insertion. clientId makes the call idempotent,
 // so a retry after a dropped connection can never create a duplicate message.
 export async function postMessage(id, { text, source, speaker, clientId, autoAccepted = false, edited = false }) {
+  if (B.isReal(id)) { requireOnline(); return B.postMessage(id, { text, source, clientId }); }
   await wait(220);
   requireOnline();
   const m = find(id);
@@ -292,6 +308,7 @@ export async function postMessage(id, { text, source, speaker, clientId, autoAcc
 }
 
 export async function hasClientMessage(id, clientId) {
+  if (B.isReal(id)) return B.hasClientMessage(id, clientId);
   await wait(120);
   const m = db.find((x) => x.id === id);
   return !!m?.transcript.some((t) => t.clientId === clientId);
@@ -299,6 +316,7 @@ export async function hasClientMessage(id, clientId) {
 
 // Edits keep the original message id and an audit entry; edited messages are not spoken again automatically
 export async function editMessage(id, msgId, changes, by) {
+  if (B.isReal(id)) { requireOnline(); return B.editMessage(id, msgId, changes); }
   await wait(250);
   requireOnline();
   const m = find(id);
@@ -322,6 +340,7 @@ export async function editMessage(id, msgId, changes, by) {
 
 // Deletion leaves a "message removed" placeholder and an audit entry; the content is excluded from summaries and AI
 export async function deleteMessage(id, msgId, by) {
+  if (B.isReal(id)) { requireOnline(); return B.deleteMessage(id, msgId); }
   await wait(250);
   requireOnline();
   const m = find(id);
@@ -348,7 +367,8 @@ const PHRASES = [
   [['Help', 'Water'], 'Help, water please.'],
 ];
 const label = (w) => (w === 'I or Me' ? 'I' : w);
-export async function composeSentence(_id, words) {
+export async function composeSentence(id, words) {
+  if (B.isReal(id)) return B.composeSentence(id, words);
   await wait(500);
   const hit = PHRASES.find(([ws]) => ws.length === words.length && ws.every((w, i) => w === words[i]));
   if (hit) return { candidates: [hit[1]], unclear: false, fallback: false };
@@ -378,6 +398,7 @@ function actionItems(m, lines) {
 
 // Mock of POST /meetings/{id}/summaries {type}. onStep reports progress; signal cancels.
 export async function generateSummary(id, type, { signal, onStep, by } = {}) {
+  if (B.isReal(id)) { requireOnline(); return B.generateSummary(id, type, { signal, onStep, by }); }
   const m = find(id);
   if (!m.recording) throw new ApiError('Transcript recording was off, so there is nothing to summarise.');
   const lines = valid(m);
@@ -402,6 +423,7 @@ const words = (s) => s.toLowerCase().replace(/[^a-z0-9\u0900-\u097f\s]/g, ' ').s
 
 // Server rule: published public meeting → open to everyone; private or unpublished → signed-in participants only.
 export async function askAI(id, question, { signedIn = false } = {}) {
+  if (B.isReal(id)) { requireOnline(); return B.askAI(id, question); }
   await wait(900);
   requireOnline();
   const m = find(id);

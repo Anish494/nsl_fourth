@@ -20,6 +20,10 @@ import { useVoiceQueue } from '../hooks/useVoiceQueue.js';
 import { useT } from '../i18n/index.jsx';
 import { composeSentence, deleteMessage, editMessage, endMeeting, findRoom, getMeeting, hasClientMessage, postMessage } from '../services/api.js';
 import { SignClient, signSocketUrl } from '../services/signClient.js';
+import { toLine } from '../services/adapters.js';
+import { isReal } from '../services/backend.js';
+import { pinFor } from '../services/creds.js';
+import { wsUrl } from '../services/http.js';
 import { useLandmarks } from '../sign/useLandmarks.js';
 import { clearLandmarks, drawLandmarks } from '../sign/drawLandmarks.js';
 import { startDictation } from '../services/speech.js';
@@ -67,7 +71,7 @@ function Room({ initial }) {
   // Permissions come from the signed-in account; a guest is always a plain participant
   const canModerate = !!join.host || (!!user && (initial.myRole === 'host' || initial.myRole === 'moderator'));
 
-  const [meeting] = useState(initial);
+  const [meeting, setMeeting] = useState(initial);
   const [messages, setMessages] = useState(initial.transcript);
   const [draft, setDraft] = useState('');
   const [cameraOn, setCameraOn] = useState(mode !== 'type');
@@ -136,7 +140,7 @@ function Room({ initial }) {
   useEffect(() => {
     // Recognition needs the camera: nothing is recognised while permission is pending or blocked
     if (mode !== 'sign' || !cameraOn || camera.status !== 'ready') return undefined;
-    const url = signSocketUrl(CONFIG.signWsUrl, { meeting: join.signMeeting || meeting.id, pin: join.signPin || sessionStorage.getItem(`pin:${join.signMeeting || meeting.id}`) || '' });
+    const url = signSocketUrl(CONFIG.signWsUrl, { meeting: join.signMeeting || meeting.id, pin: join.signPin || pinFor(join.signMeeting || meeting.id) });
     const c = new SignClient({ url, onEvent: onSignEvent });
     client.current = c;
     setRec((r) => ({ ...r, connection: null, reason: '', words: [], confs: [], lows: [] }));
@@ -191,9 +195,47 @@ function Room({ initial }) {
   });
   const typeInstead = () => { setRec((r) => ({ ...r, lows: [] })); composer.current?.focus(); };
 
-  /* ---- Demo participants (VITE_DEMO) ---- */
+  /* ---- Backend meetings: everyone's messages and changes arrive over the meeting socket ---- */
+  const onLive = useRef(null);
+  onLive.current = (ev) => {
+    if (ev.type === 'message' || ev.type === 'message_updated') {
+      const line = toLine(ev);
+      upsert(line);
+      // The host already speaks their own sentences when accepting them; everyone else hears signed lines here
+      if (ev.type === 'message' && line.source === 'sign' && !canModerate) voice.enqueue(line);
+    } else if ((ev.type === 'meeting_ended' || ev.type === 'meeting_deleted') && !canModerate) {
+      review.clear();
+      toast({ message: 'The host ended the meeting.' });
+      nav(user ? '/dashboard' : '/');
+    } else if (['participant_added', 'participant_renamed', 'participant_removed', 'speaker_changed', 'meeting_updated'].includes(ev.type)) {
+      onLive.refresh?.();
+    }
+  };
   useEffect(() => {
-    if (!CONFIG.demo) return undefined;
+    if (!isReal(meeting.id)) return undefined;
+    let socket = null;
+    let retry = null;
+    let closed = false;
+    // Reloads people and catches up on messages missed while the socket was down
+    onLive.refresh = async () => {
+      const fresh = await getMeeting(meeting.id).catch(() => null);
+      if (closed || !fresh) return;
+      setMeeting(fresh);
+      setMessages((prev) => mergeById(prev, fresh.transcript));
+    };
+    const connect = () => {
+      socket = new WebSocket(wsUrl(`/ws/meetings/${meeting.id}`));
+      socket.onopen = () => onLive.refresh();
+      socket.onmessage = (e) => { try { onLive.current(JSON.parse(e.data)); } catch { /* not JSON */ } };
+      socket.onclose = (e) => { if (!closed && e.code !== 4404) retry = setTimeout(connect, 2000); };
+    };
+    connect();
+    return () => { closed = true; clearTimeout(retry); socket?.close(); };
+  }, [meeting.id]);
+
+  /* ---- Demo participants (VITE_DEMO), only in demo rooms ---- */
+  useEffect(() => {
+    if (!CONFIG.demo || isReal(meeting.id)) return undefined;
     let i = 0;
     const timer = setInterval(async () => {
       const [speaker, source, text] = DEMO_LINES[i++ % DEMO_LINES.length];

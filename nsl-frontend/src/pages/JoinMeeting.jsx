@@ -50,7 +50,7 @@ export default function JoinMeeting() {
     if (!f.name.trim()) return setError('Enter a display name.');
     setState('checking');
     try {
-      const res = await requestJoin(code, f.name.trim(), { signedIn: !!user });
+      const res = await requestJoin(code, f.name.trim(), { signedIn: !!user, mode: f.mode });
       sessionStorage.setItem('skt.join', JSON.stringify({ name: f.name.trim(), mode: f.mode, signMeeting: f.signMeeting.trim(), signPin: f.signPin }));
       if (res.status === 'admitted') return nav(`/room/${res.room.code}`);
       setWaiting({ requestId: res.requestId, room: res.room });

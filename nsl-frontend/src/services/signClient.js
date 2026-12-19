@@ -24,7 +24,7 @@ const rand = (a, b) => a + Math.random() * (b - a);
 const CLOSE_REASONS = {
   4401: 'The moderator PIN for this meeting is wrong or missing.',
   4404: 'The recognition service has no meeting with this id.',
-  4409: 'This meeting has already been published, so recognition is closed.',
+  4409: 'This meeting has ended, so recognition is closed.',
 };
 
 // VITE_SIGN_WS_URL may contain {meeting} and {pin}, e.g. ws://127.0.0.1:8000/ws/meetings/{meeting}/sign?pin={pin}

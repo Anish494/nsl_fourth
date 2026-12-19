@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app import models  # noqa: F401
 from app.database import Base, engine
-from app.routers import live, meetings, messages, public, sign
+from app.routers import ai, live, meetings, messages, public, rooms, sign
 from app.sign_engine.session import get_engine
 
 Base.metadata.create_all(engine)
@@ -30,6 +30,8 @@ app.add_middleware(
 app.include_router(meetings.router)
 app.include_router(messages.router)
 app.include_router(public.router)
+app.include_router(rooms.router)
+app.include_router(ai.router)
 app.include_router(live.router)
 app.include_router(sign.router)
 

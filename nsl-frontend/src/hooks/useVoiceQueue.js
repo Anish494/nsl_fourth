@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { listVoices, makeUtterance, pickVoice, ttsSupported } from '../services/speech.js';
+import { listVoices, makeUtterance, pickVoice, ttsSupported, watchVoices } from '../services/speech.js';
 
 /*
   Voice output queue (page 22).
@@ -29,12 +29,7 @@ export function useVoiceQueue({ enabled, voiceName, voiceLang, rate, volume }) {
   opts.current = { voiceName, voiceLang, rate, volume };
   const supported = ttsSupported();
 
-  useEffect(() => {
-    if (!supported) return undefined;
-    const h = () => setVoices(listVoices());
-    window.speechSynthesis.addEventListener('voiceschanged', h);
-    return () => window.speechSynthesis.removeEventListener('voiceschanged', h);
-  }, [supported]);
+  useEffect(() => watchVoices(setVoices), []);
 
   useEffect(() => () => { if (supported) window.speechSynthesis.cancel(); }, [supported]);
 

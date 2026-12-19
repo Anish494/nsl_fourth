@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import Icon from './Icon.jsx';
 import { useSettings } from '../context/SettingsContext.jsx';
-import { isEnglish, isNepali, speak } from '../services/speech.js';
+import { isEnglish, nepaliVoices, speak } from '../services/speech.js';
 
 const mmss = (s) => `00:${String(Math.floor(s)).padStart(2, '0')}`;
 const SAMPLE = { ne: 'नमस्ते, म सङ्केतसेतुबाट बोल्दैछु।', en: 'Hello, I am speaking from SanketSetu.' };
@@ -9,19 +9,21 @@ const SAMPLE = { ne: 'नमस्ते, म सङ्केतसेतुब�
 // Voice list grouped by language with a sample button. Shows only voices the device really has.
 export function VoicePicker({ voices }) {
   const { settings: s, update } = useSettings();
-  const ne = voices.filter(isNepali);
+  const { voices: ne, fallback } = nepaliVoices(voices);
   const en = voices.filter(isEnglish).slice(0, 6);
   const options = [...ne.map((v) => ['ne', v]), ...en.map((v) => ['en', v])];
   const selected = s.voice || (options.find(([l]) => l === s.voiceLang)?.[1].name ?? '');
   return (
     <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
       <legend className="label">Language & voice</legend>
-      {ne.length === 0 && <p className="notice warn small">No Nepali voice was found on this device. Nepali text can't be spoken here; English voices are listed instead.</p>}
-      {options.length === 0 && <p className="small muted">This browser has no voices available.</p>}
+      {fallback && ne.length > 0 && <p className="notice warn small">No Nepali voice was found on this device. Nepali text will be read by a Hindi voice, so some words may sound slightly off.</p>}
+      {fallback && ne.length === 0 && voices.length > 0 && <p className="notice warn small">No Nepali voice was found on this device. Nepali text can't be spoken here; English voices are listed instead.</p>}
+      {voices.length === 0 && <p className="small muted">This browser has no voices available.</p>}
+      {voices.length > 0 && options.length === 0 && <p className="small muted">This browser has no Nepali, Hindi or English voices.</p>}
       {options.map(([lang, v]) => (
         <label key={v.name} className="voice-opt">
           <input type="radio" name="voice" checked={selected === v.name} onChange={() => update({ voice: v.name, voiceLang: lang })} />
-          <span className="grow"><strong lang={lang}>{lang === 'ne' ? 'नेपाली' : 'English'}</strong> · {v.name}<span className="small muted" style={{ display: 'block' }}>{v.lang}{v.localService ? ' · on this device' : ' · online voice'}</span></span>
+          <span className="grow"><strong lang={lang}>{lang === 'ne' ? 'नेपाली' : 'English'}</strong>{lang === 'ne' && fallback && ' (Hindi voice reading Nepali)'} · {v.name}<span className="small muted" style={{ display: 'block' }}>{v.lang}{v.localService ? ' · on this device' : ' · online voice'}</span></span>
           <button type="button" className="link-btn small" onClick={(e) => { e.preventDefault(); speak(SAMPLE[lang], { voiceName: v.name, lang, rate: s.rate, volume: s.volume }); }} aria-label={`Play a sample of ${v.name}`}><Icon name="play" size={12} /> Sample</button>
         </label>
       ))}

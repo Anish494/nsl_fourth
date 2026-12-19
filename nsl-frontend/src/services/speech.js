@@ -6,14 +6,36 @@ export function listVoices() {
   return ttsSupported() ? window.speechSynthesis.getVoices() : [];
 }
 
+// Browsers (Chrome especially) fill the voice list a moment after the page loads, and 'voiceschanged'
+// can be missed. Calls onChange with the list now, on every change, and polls briefly until it is non-empty.
+export function watchVoices(onChange) {
+  if (!ttsSupported()) return () => {};
+  const h = () => onChange(listVoices());
+  window.speechSynthesis.addEventListener('voiceschanged', h);
+  let tries = 0;
+  const poll = setInterval(() => {
+    const list = listVoices();
+    if (list.length || ++tries > 20) { clearInterval(poll); onChange(list); }
+  }, 250);
+  h();
+  return () => { clearInterval(poll); window.speechSynthesis.removeEventListener('voiceschanged', h); };
+}
+
 export const isNepali = (v) => v.lang.toLowerCase().startsWith('ne');
 export const isEnglish = (v) => v.lang.toLowerCase().startsWith('en');
+export const isHindi = (v) => v.lang.toLowerCase().startsWith('hi');
 
-// Picks the chosen voice by name, otherwise the first voice in the wanted language. Returns null if none fits.
+// Voices that can read Nepali: real Nepali voices, otherwise Hindi voices (same Devanagari script, close but imperfect pronunciation)
+export function nepaliVoices(voices) {
+  const ne = voices.filter(isNepali);
+  return ne.length ? { voices: ne, fallback: false } : { voices: voices.filter(isHindi), fallback: true };
+}
+
+// Picks the chosen voice by name, otherwise the first voice that can read the wanted language. Returns null if none fits.
 export function pickVoice(voices, { voiceName = '', lang = 'ne' } = {}) {
   const named = voiceName && voices.find((v) => v.name === voiceName);
   if (named) return named;
-  return voices.find(lang === 'ne' ? isNepali : isEnglish) || null;
+  return (lang === 'ne' ? nepaliVoices(voices).voices[0] : voices.find(isEnglish)) || null;
 }
 
 export function makeUtterance(text, { voice, lang = 'ne', rate = 1, volume = 0.7 } = {}) {

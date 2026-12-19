@@ -6,7 +6,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { useSettings } from '../context/SettingsContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { LANGUAGES } from '../i18n/index.jsx';
-import { listVoices, ttsSupported } from '../services/speech.js';
+import { listVoices, ttsSupported, watchVoices } from '../services/speech.js';
 
 const Section = ({ title, children }) => <section className="card stack"><h2>{title}</h2>{children}</section>;
 
@@ -16,12 +16,7 @@ export default function Settings() {
   const { toast } = useToast();
   const [voices, setVoices] = useState(listVoices());
   const [del, setDel] = useState(false);
-  useEffect(() => {
-    if (!ttsSupported()) return undefined;
-    const h = () => setVoices(listVoices());
-    window.speechSynthesis.addEventListener('voiceschanged', h);
-    return () => window.speechSynthesis.removeEventListener('voiceschanged', h);
-  }, []);
+  useEffect(() => watchVoices(setVoices), []);
   // Settings save instantly; confirm each change so it's clear nothing else is needed
   const change = (patch) => { update(patch); toast({ message: 'Settings saved', duration: 1800 }); };
 

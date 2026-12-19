@@ -92,7 +92,10 @@ function Room({ initial }) {
   const handsSeenAt = useRef(0);
   const overlay = useRef(null); // canvas over the camera preview for the pose and hand skeleton
   const lastStateAt = useRef(0);
-  const realMode = !!CONFIG.signWsUrl; // with a URL: MediaPipe on the camera → FastAPI sign socket; without: scripted demo
+  // With a URL: MediaPipe on the camera → FastAPI sign socket; without: scripted demo.
+  // Demo rooms (mock data) don't exist on the backend, so they always use the scripted demo,
+  // unless a backend meeting number was entered on the Join page.
+  const realMode = !!CONFIG.signWsUrl && (isReal(initial.id) || !!join.signMeeting);
 
   const upsert = useCallback((msg) => setMessages((list) => (list.some((m) => m.id === msg.id) ? list.map((m) => (m.id === msg.id ? msg : m)) : [...list, msg])), []);
 
@@ -140,7 +143,7 @@ function Room({ initial }) {
   useEffect(() => {
     // Recognition needs the camera: nothing is recognised while permission is pending or blocked
     if (mode !== 'sign' || !cameraOn || camera.status !== 'ready') return undefined;
-    const url = signSocketUrl(CONFIG.signWsUrl, { meeting: join.signMeeting || meeting.id, pin: join.signPin || pinFor(join.signMeeting || meeting.id) });
+    const url = signSocketUrl(realMode ? CONFIG.signWsUrl : '', { meeting: join.signMeeting || meeting.id, pin: join.signPin || pinFor(join.signMeeting || meeting.id) });
     const c = new SignClient({ url, onEvent: onSignEvent });
     client.current = c;
     setRec((r) => ({ ...r, connection: null, reason: '', words: [], confs: [], lows: [] }));

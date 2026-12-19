@@ -74,7 +74,7 @@ export async function findRoom(code) {
   await wait(200);
   const c = (code || '').trim().toUpperCase();
   if (!CODE_PATTERN.test(c)) return null;
-  const m = db.find((x) => x.code === c && x.status === 'live');
+  const m = CONFIG.demo ? db.find((x) => x.code === c && x.status === 'live') : null;
   return m ? clone(m) : B.findRoom(c);
 }
 
@@ -251,7 +251,7 @@ export async function respondVoiceRep(id, pid, accept) {
 export async function requestJoin(code, name, { signedIn = false, mode } = {}) {
   await wait(300);
   requireOnline();
-  const m = db.find((x) => x.code === code && x.status === 'live');
+  const m = CONFIG.demo ? db.find((x) => x.code === code && x.status === 'live') : null;
   if (!m) return B.requestJoin(code, name, { mode });
   const isMember = signedIn && m.people.some((p) => p.me);
   if (!m.waitingRoom || isMember) return { status: 'admitted', room: clone(m) };

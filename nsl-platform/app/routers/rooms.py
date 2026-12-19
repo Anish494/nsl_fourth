@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import notify
 from app.accounts import current_user
 from app.database import get_db
 from app.models import Meeting, Participant, User
@@ -71,6 +72,9 @@ async def join_room(
         join_key=secrets.token_urlsafe(24) if waiting else None,
     )
     db.add(person)
+    # Tell the host and moderators (the ones in the room see it live; this is for everyone else)
+    notify.to_users(db, notify.members(db, meeting, moderators_only=True), meeting, "join", data.name,
+                    status="waiting" if waiting else "admitted", exclude=user.id if user else None)
     db.commit()
     db.refresh(person)
 

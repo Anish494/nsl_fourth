@@ -1,16 +1,15 @@
 // API used by every page. Every function is async and returns plain data.
 // Backend meetings (numeric ids) go to the FastAPI backend through backend.js; the mock meetings in data.js
-// (ids like 'live1') stay mock, and are only listed while VITE_DEMO is on. Functions with no backend yet
-// (notifications, saved conversations) are mock only. Rules the backend enforces are noted as "Server rule".
+// (ids like 'live1') stay mock, and are only listed while VITE_DEMO is on. Saved AI conversations stay in this
+// browser only. Rules the backend enforces are noted as "Server rule".
 import { CONFIG } from '../config.js';
 import * as B from './backend.js';
-import { MEETINGS, NOTIFICATIONS } from './data.js';
+import { MEETINGS } from './data.js';
 import { ApiError } from './errors.js';
 
 const wait = (ms = 250) => new Promise((r) => setTimeout(r, ms));
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const db = clone(MEETINGS);
-let notifications = clone(NOTIFICATIONS);
 const joinRequests = new Map();
 const now = () => new Date().toISOString();
 const clockNow = () => new Date().toLocaleTimeString('en-GB');
@@ -106,7 +105,6 @@ export async function deleteMeeting(id) {
   const m = find(id);
   if (m.myRole !== 'host') throw new ApiError('Only the host can delete this meeting.', 403);
   db.splice(db.indexOf(m), 1);
-  notifications = notifications.filter((n) => n.meetingId !== id);
   return true;
 }
 
@@ -477,24 +475,11 @@ export async function saveConversation(conv) {
 export async function deleteConversation(convId) { writeConvs(readConvs().filter((c) => c.id !== convId)); return true; }
 
 /* ---------- Notifications (page 17) ---------- */
+// Real notifications only, from the backend, for the signed-in user. Accepting an invitation adds the user to the
+// participant list; it does not enter the live room. Server rule: only the addressee can read or answer one.
 
-export async function listNotifications() { await wait(400); return clone(notifications); }
-export async function markNotificationRead(nid) { notifications = notifications.map((n) => (n.id === nid ? { ...n, read: true } : n)); return true; }
-export async function markAllNotificationsRead() { await wait(200); notifications = notifications.map((n) => ({ ...n, read: true })); return true; }
-
-// Accepting adds the user to the participant list. It does not enter the live room; joining is a separate action.
-export async function respondInvitation(nid, accept) {
-  await wait(350);
-  requireOnline();
-  const n = notifications.find((x) => x.id === nid);
-  if (!n || n.kind !== 'invite') throw new ApiError('That invitation is no longer available.', 404);
-  if (!accept) { notifications = notifications.filter((x) => x.id !== nid); return null; }
-  n.status = 'accepted';
-  n.read = true;
-  const m = db.find((x) => x.id === n.meetingId);
-  if (m && !m.people.some((p) => p.me)) m.people.push({ id: `p${Date.now()}`, name: 'Anita Shrestha', role: 'participant', mode: 'sign', email: 'anita@example.com', me: true, mutedByHost: false, voiceRep: null });
-  if (m && !m.myRole) m.myRole = 'participant';
-  return clone(n);
-}
-
-export async function restoreNotification(n) { notifications = [n, ...notifications.filter((x) => x.id !== n.id)]; return true; }
+export const listNotifications = B.listNotifications;
+export const markNotificationRead = B.markNotificationRead;
+export const markAllNotificationsRead = B.markAllNotificationsRead;
+export const respondInvitation = B.respondInvitation;
+export const restoreNotification = B.restoreNotification;

@@ -27,6 +27,7 @@ class MeetingCreate(BaseModel):
     tts: bool = True
     countdown: int = Field(default=5, ge=0, le=60)
     waiting_room: bool = False
+    invites: list[str] = Field(default=[], max_length=50)   # emails; each gets an in-app invitation
 
 
 class MeetingUpdate(BaseModel):
@@ -47,6 +48,36 @@ class ParticipantCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     role: Literal["participant", "moderator"] = "participant"
     mode: Mode = "listening"
+
+
+class InviteCreate(BaseModel):
+    model_config = {"str_strip_whitespace": True}
+
+    email: str = Field(min_length=3, max_length=254)
+    role: Literal["participant", "moderator"] = "participant"
+
+
+class InviteOut(BaseModel):
+    email: str
+    sent: bool          # False when it was skipped (already invited, already in the meeting, or the host)
+
+
+class NotificationOut(BaseModel):
+    id: int
+    kind: str
+    actor: str
+    status: str
+    role: str
+    read: bool
+    meeting_id: int
+    meeting_title: str
+    meeting_code: str
+    meeting_status: str
+    created_at: UTCDatetime
+
+
+class InviteResponse(BaseModel):
+    accept: bool
 
 
 class ParticipantRename(BaseModel):

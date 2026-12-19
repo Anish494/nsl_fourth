@@ -9,8 +9,15 @@ const TABS = [['all', 'All'], ['invitations', 'Invitations'], ['activity', 'Acti
 const ICON = { invite: 'mail', join: 'userPlus', hand: 'hand', reschedule: 'calendar', published: 'globe', summary: 'ai' };
 const isToday = (d) => new Date(d).toDateString() === new Date().toDateString();
 
-// Where a notification leads: the meeting page, its transcript, or its summary
-const destination = (n) => (n.kind === 'published' ? `/public/${n.meetingId}` : `/history/${n.meetingId}${n.kind === 'summary' ? '?tab=summary' : ''}`);
+// Where a notification leads: the live room (join requests while live), the join page (live invitations),
+// the public page, the summary, or the meeting's transcript
+function destination(n) {
+  const live = n.meetingStatus === 'live';
+  if (n.kind === 'join' && live) return `/room/${n.code}`;
+  if (n.kind === 'invite' && live) return `/join?code=${n.code}`;
+  if (n.kind === 'published') return `/public/${n.meetingId}`;
+  return `/history/${n.meetingId}${n.kind === 'summary' ? '?tab=summary' : ''}`;
+}
 
 function Sentence({ n }) {
   if (n.targetFirst) return <><strong>{n.target}</strong> {n.verb}</>;

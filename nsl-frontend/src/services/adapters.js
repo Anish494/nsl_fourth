@@ -111,3 +111,24 @@ export const toAnswer = (a) => ({
   sources: a.sources.map((s) => ({ id: s.id, speaker: s.speaker, time: clock(s.created_at), source: s.source, text: s.text })),
   related: a.related.map((r) => ({ id: r.id, label: r.label, time: clock(r.created_at) })),
 });
+
+// Notifications: the page builds "<actor> <verb> <target>" (or "<verb> <target> <after>") from these fields
+const SUMMARY_LABEL = { short: 'Short summary', detailed: 'Detailed summary', keypoints: 'Key points', decisions: 'Decisions', actions: 'Action items' };
+export function toNotification(n) {
+  const base = {
+    id: n.id, kind: n.kind, actor: n.actor, target: n.meeting_title, meetingId: String(n.meeting_id),
+    code: n.meeting_code, meetingStatus: n.meeting_status, at: n.created_at, read: n.read, status: n.status,
+  };
+  switch (n.kind) {
+    case 'invite':
+      return { ...base, type: 'invitations', verb: n.role === 'moderator' ? 'invited you as a moderator to' : 'invited you to', meta: n.meeting_status === 'live' ? 'Live now' : 'Ended' };
+    case 'join':
+      return { ...base, type: 'activity', verb: n.status === 'waiting' ? 'asked to join' : 'joined' };
+    case 'published':
+      return { ...base, type: 'updates', actor: '', verb: 'The transcript of', after: 'was published', meta: n.actor ? `by ${n.actor}` : '' };
+    case 'summary':
+      return { ...base, type: 'updates', verb: 'generated a summary of', meta: SUMMARY_LABEL[n.status] || '' };
+    default:
+      return { ...base, type: 'updates', verb: n.kind };
+  }
+}

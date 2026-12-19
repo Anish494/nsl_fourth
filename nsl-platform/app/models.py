@@ -82,6 +82,27 @@ class Participant(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class Notification(Base):
+    """One item on someone's notifications page.
+
+    Invitations are addressed by email (user_id stays None), so an invite to someone without an account
+    shows up once they sign up with that address. Everything else is addressed to a user id.
+    """
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True, index=True)
+    email: Mapped[str | None] = mapped_column(String(254), nullable=True, index=True)   # invitations only, lowercase
+    meeting_id: Mapped[int] = mapped_column(ForeignKey("meetings.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))                 # invite | join | published | summary
+    actor: Mapped[str] = mapped_column(String(100), default="")   # who did it, as a display name
+    # invite: pending | accepted | declined. join: waiting | admitted. Others: empty.
+    status: Mapped[str] = mapped_column(String(20), default="")
+    role: Mapped[str] = mapped_column(String(20), default="participant")   # invite: the role offered
+    read: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (UniqueConstraint("meeting_id", "client_id"),)

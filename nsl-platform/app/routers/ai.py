@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import assistant, rag
+from app import assistant, notify, rag
 from app.database import get_db
 from app.models import Message, utcnow
 from app.routers.meetings import Caller, get_caller, require_member
@@ -71,6 +71,9 @@ def generate_summary(
     stored = json.loads(meeting.summaries or "{}")
     stored[data.type] = summary
     meeting.summaries = json.dumps(stored, ensure_ascii=False)
+    who = caller.user.name if caller.user else (data.by or "Host")
+    notify.to_users(db, notify.members(db, meeting), meeting, "summary", who,
+                    status=data.type, exclude=caller.user.id if caller.user else None)
     db.commit()
     return summary
 

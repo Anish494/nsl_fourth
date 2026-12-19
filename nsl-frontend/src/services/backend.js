@@ -1,7 +1,7 @@
 // Real implementations of the api.js functions, against the FastAPI backend (nsl-platform).
 // api.js sends a call here when the meeting id is numeric (a backend meeting); mock ids like 'live1' stay mock.
 // Permissions come from the signed-in account (bearer token) or, for guests, the moderator PIN this browser holds.
-import { toAnswer, toLine, toMeeting, toPublic, toSummary } from './adapters.js';
+import { toAnswer, toLine, toMeeting, toNotification, toPublic, toSummary } from './adapters.js';
 import { credsFor, forget, myMeetingIds, pinFor, remember } from './creds.js';
 import { ApiError } from './errors.js';
 import { request } from './http.js';
@@ -65,6 +65,7 @@ export async function createMeeting(form, host) {
       title: form.title, pin, description: form.description || '', host_name: host || 'Host',
       visibility: form.visibility, recording: form.recording, tts: form.tts,
       countdown: Number(form.countdown) || 0, waiting_room: !!form.waitingRoom,
+      invites: form.invites || [],
     },
   });
   remember(m.id, { pin, name: host, role: 'host' });
@@ -99,10 +100,15 @@ export const unpublishMeeting = action('unpublish');
 const EMAIL = /^\S+@\S+\.\S+$/;
 const USERNAME = /^@?[a-z0-9_.]{3,30}$/i;
 
-// Accounts don't exist yet, so an email or username just becomes a display name
+// An email sends an in-app invitation (they join the list when they accept); a username just adds that name
 export async function addParticipant(id, { handle, role }) {
   const h = handle.trim();
   if (!EMAIL.test(h) && !USERNAME.test(h)) throw new ApiError('Enter an email address or a SanketSetu username.');
+  if (EMAIL.test(h)) {
+    const r = await request(`/meetings/${id}/invites`, { method: 'POST', body: { email: h, role: role === 'moderator' ? 'moderator' : 'participant' }, pin: pinOf(id) });
+    if (!r.sent) throw new ApiError('That person is already invited to or in this meeting.', 409);
+    return getMeeting(id);
+  }
   const name = (h.includes('@') && !h.startsWith('@') ? h.split('@')[0] : h.replace(/^@/, '')).replace(/[._]/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
   await request(`/meetings/${id}/participants`, { method: 'POST', body: { name, role: role === 'moderator' ? 'moderator' : 'participant' }, pin: pinOf(id) });
   return getMeeting(id);
@@ -227,3 +233,18 @@ export async function generateSummary(id, type, { signal, onStep, by } = {}) {
 export async function askAI(id, question) {
   return toAnswer(await request(`/meetings/${id}/ask`, { method: 'POST', body: { question }, pin: pinFor(id) }));
 }
+
+/* ---------- Notifications (signed-in users only) ---------- */
+
+export async function listNotifications() {
+  if (!getToken()) return [];
+  return (await request('/notifications')).map(toNotification);
+}
+export async function markNotificationRead(nid) { await request(`/notifications/${nid}/read`, { method: 'POST' }); return true; }
+export async function markAllNotificationsRead() { await request('/notifications/read-all', { method: 'POST' }); return true; }
+// Accept returns the updated invitation; decline returns null (the page removes it and offers Undo)
+export async function respondInvitation(nid, accept) {
+  const n = await request(`/notifications/${nid}/respond`, { method: 'POST', body: { accept } });
+  return n ? toNotification(n) : null;
+}
+export async function restoreNotification(n) { await request(`/notifications/${n.id}/restore`, { method: 'POST' }); return true; }

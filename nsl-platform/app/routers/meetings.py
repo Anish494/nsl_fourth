@@ -6,11 +6,13 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy.orm import Session
 
-from app import rag
+from app import notify, rag
 from app.accounts import current_user
 from app.database import get_db
-from app.models import Meeting, Message, Participant, User, utcnow
+from app.models import Meeting, Message, Notification, Participant, User, utcnow
 from app.schemas import (
+    InviteCreate,
+    InviteOut,
     MeetingCreate,
     MeetingOut,
     MeetingUpdate,
@@ -185,6 +187,9 @@ def create_meeting(data: MeetingCreate, user: User | None = Depends(current_user
     db.flush()
     meeting.current_speaker_id = host.id
 
+    for email in {e.strip().lower() for e in data.invites if notify.EMAIL.match(e.strip())}:
+        notify.invite(db, meeting, email, "participant", data.host_name)
+
     db.commit()
     db.refresh(meeting)
     return meeting_out(db, meeting, caller=caller_for(db, meeting, data.pin, user))
@@ -237,6 +242,7 @@ async def delete_meeting(
 ):
     meeting_id = meeting.id
     db.execute(delete(Message).where(Message.meeting_id == meeting_id))
+    db.execute(delete(Notification).where(Notification.meeting_id == meeting_id))
     db.execute(delete(Participant).where(Participant.meeting_id == meeting_id))
     db.delete(meeting)
     db.commit()
@@ -265,6 +271,7 @@ async def end_meeting(
 @router.post("/{meeting_id}/publish", response_model=MeetingOut)
 async def publish_meeting(
     meeting: Meeting = Depends(require_moderator),
+    user: User | None = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     if meeting.published:
@@ -278,6 +285,8 @@ async def publish_meeting(
 
     meeting.published = True
     meeting.published_at = utcnow()
+    notify.to_users(db, notify.members(db, meeting), meeting, "published", user.name if user else meeting.host_name,
+                    exclude=user.id if user else None)
     db.commit()
     await manager.broadcast(meeting.id, {"type": "meeting_published"})
     return meeting_out(db, meeting, moderator=True)
@@ -345,6 +354,22 @@ async def add_participant(
         meeting.id, {"type": "participant_added", "id": person.id, "name": person.name}
     )
     return person
+
+
+@router.post("/{meeting_id}/invites", response_model=InviteOut, status_code=201)
+def invite_by_email(
+    data: InviteCreate,
+    meeting: Meeting = Depends(require_moderator),
+    user: User | None = Depends(current_user),
+    db: Session = Depends(get_db),
+):
+    """An in-app invitation (no email is sent). The person joins the participant list when they accept."""
+    ensure_not_published(meeting)
+    if not notify.EMAIL.match(data.email):
+        raise HTTPException(400, "Enter a valid email address.")
+    sent = notify.invite(db, meeting, data.email, data.role, user.name if user else meeting.host_name)
+    db.commit()
+    return InviteOut(email=data.email.lower(), sent=sent)
 
 
 @router.put("/{meeting_id}/participants/{participant_id}", response_model=ParticipantOut)

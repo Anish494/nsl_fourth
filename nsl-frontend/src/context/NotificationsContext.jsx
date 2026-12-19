@@ -14,7 +14,15 @@ export function NotificationsProvider({ children }) {
     try { setItems(await listNotifications()); setError(''); } catch (e) { setError(e.message); }
   }, []);
 
-  useEffect(() => { if (user) refresh(); else setItems(null); }, [user, refresh]);
+  // Load on sign-in, then refresh every 30 seconds and whenever the tab comes back into view
+  useEffect(() => {
+    if (!user) { setItems(null); return undefined; }
+    refresh();
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, 30000);
+    const onShow = () => { if (document.visibilityState === 'visible') refresh(); };
+    document.addEventListener('visibilitychange', onShow);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onShow); };
+  }, [user?.id, refresh]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const value = useMemo(() => ({
     items, error, refresh,

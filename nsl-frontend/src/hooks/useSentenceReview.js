@@ -17,6 +17,8 @@ export const UNDO_MS = 8000;
     against the server (validate), dropped if they were already shared, and otherwise come back for manual review
     with no countdown. Nothing restored is ever sent automatically.
   - countdown 0 means manual accept only. `paused` (for example while offline) stops the countdown.
+  - revise(id, changes) replaces a sentence after the signer picks another word or option; it keeps the
+    sentence in its place and, for the first one, starts the countdown again so the new text can be read.
 */
 export function useSentenceReview({ countdown, onAccept, paused = false, storageKey, validate }) {
   const [queue, setQueue] = useState([]);
@@ -58,11 +60,11 @@ export function useSentenceReview({ countdown, onAccept, paused = false, storage
 
   useEffect(() => {
     if (!storageKey) return;
-    try { sessionStorage.setItem(storageKey, JSON.stringify(queue.map(({ id, text, original, confidence, words }) => ({ id, text, original, confidence, words })))); } catch { /* ignore */ }
+    try { sessionStorage.setItem(storageKey, JSON.stringify(queue.map(({ id, text, original, confidence, words, units, options, build }) => ({ id, text, original, confidence, words, units, options, build })))); } catch { /* ignore */ }
   }, [queue, storageKey]);
 
-  // A new head (or a changed countdown) starts a full countdown
-  useEffect(() => { setRemaining(countdown); }, [head?.id, countdown]);
+  // A new head, a revised head (or a changed countdown) starts a full countdown
+  useEffect(() => { setRemaining(countdown); }, [head?.id, head?.version, countdown]);
 
   useEffect(() => {
     if (!counting) return undefined;
@@ -138,7 +140,11 @@ export function useSentenceReview({ countdown, onAccept, paused = false, storage
   return {
     queue, head, remaining, auto, counting, outcome, editing,
     progress: auto && countdown ? remaining / countdown : 1,
-    push: useCallback((s) => setQueue((q) => [...q, { id: uid(), original: s.text, status: 'pending', error: null, ...s }]), []),
+    push: useCallback((s) => setQueue((q) => [...q, { id: uid(), original: s.text, status: 'pending', error: null, version: 0, ...s }]), []),
+    // A rebuilt sentence replaces the old one in place (not while it is being sent)
+    revise: useCallback((id, changes) => setQueue((q) => q.map((x) => (x.id === id && x.status !== 'sending'
+      ? { ...x, ...changes, original: changes.text ?? x.original, status: 'pending', error: null, version: (x.version || 0) + 1 }
+      : x))), []),
     accept, reject, undo, acceptAll,
     canUndo: outcome?.type === 'rejected' && Date.now() - outcome.at <= UNDO_MS,
     startEdit: (id) => { const item = queueRef.current.find((x) => x.id === id); if (item) setEditing({ id, draft: item.text }); },
@@ -156,3 +162,5 @@ export function useSentenceReview({ countdown, onAccept, paused = false, storage
     clear: () => { setQueue([]); setEditing(null); setOutcome(null); if (storageKey) try { sessionStorage.removeItem(storageKey); } catch { /* ignore */ } },
   };
 }
+
+

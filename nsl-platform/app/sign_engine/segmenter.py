@@ -8,6 +8,10 @@
 Each clip comes back with the time of its first and last frame, so the sentence builder can tell
 letters of one fingerspelled word (close together) from letters of two words (a gap between them).
 Word order is kept: clips are returned in the order they were signed.
+
+Frame-rate independence: the browser may deliver 8-15 frames per second while the training videos were ~30.
+All frame counts in the config are meant at reference_fps (30) and are scaled to the measured frame rate, and
+hand speed is measured per 1/30 s. So a sign is cut the same way at 10 fps as at 30 fps.
 """
 
 import time
@@ -45,6 +49,10 @@ class SignSegmenter:
         self.valley_frames = mot.get("valley_frames", 2)
         self.split_min_length = mot.get("split_min_length", 2 * self.min_frames + self.valley_frames)
 
+        # Frame counts above are at this frame rate; they are scaled to the measured rate.
+        self.reference_fps = float(mot.get("reference_fps", 30))
+        self.fps = self.reference_fps
+
         self.discarded = 0
         self.split_count = 0
         self.reset()
@@ -53,6 +61,8 @@ class SignSegmenter:
     def reset(self):
         self._clear_segment()
         self.prev = None
+        self.prev_time = None
+        self.fps = self.reference_fps
         self.speed = 0.0
         self.seen = [False, False]      # debug: hands detected in the last frame
         self.raised = [False, False]    # debug: hands counted as raised
@@ -65,9 +75,20 @@ class SignSegmenter:
         self.frames = []
         self.times = []
         self.speeds = []                # smoothed hand speed of each frame in the segment
-        self.preroll = deque(maxlen=self.preroll_frames)       # (features, time, speed) before motion
-        self.recent = deque(maxlen=self.start_window)          # moving flags of the last few frames
+        self.preroll = deque()          # (features, time, speed) before motion, trimmed to preroll_frames
+        self.recent = deque()           # moving flags of the last few frames, trimmed to start_window
         self.last_motion_idx = 0
+
+    def _n(self, frames_at_reference, minimum=1):
+        """A frame count from the config (meant at reference_fps), at the current frame rate."""
+        return max(minimum, int(round(frames_at_reference * self.fps / self.reference_fps)))
+
+    def _track_rate(self, now):
+        if self.prev_time is not None:
+            dt = now - self.prev_time
+            if 1 / 120 <= dt <= 0.5:                          # ignore stalls and duplicate timestamps
+                self.fps = 0.9 * self.fps + 0.1 * (1.0 / dt)
+        self.prev_time = now
 
     @property
     def length(self):
@@ -95,7 +116,7 @@ class SignSegmenter:
         self.seen = seen
         return flags
 
-    # Smoothed x/y speed of raised hands; ignores hands that just appeared.
+    # Smoothed x/y speed of raised hands (movement per 1/reference_fps s); ignores hands that just appeared.
     def _speed(self, f, raised):
         raw = 0.0
         if self.prev is not None:
@@ -104,6 +125,7 @@ class SignSegmenter:
                     now_xy = f[hand].reshape(21, 3)[:, :2]
                     old_xy = self.prev[hand].reshape(21, 3)[:, :2]
                     raw = max(raw, float(np.abs(now_xy - old_xy).mean()))
+        raw *= self.fps / self.reference_fps                    # per-frame movement -> per 1/30 s
 
         self.speed = self.smoothing * raw + (1 - self.smoothing) * self.speed
         return self.speed
@@ -113,6 +135,7 @@ class SignSegmenter:
 
         Each clip is {"frames": (n, 291) float32, "t0": seconds, "t1": seconds}.
         """
+        self._track_rate(now)
         raised = self._raised_hands(features)
         self.raised = raised
         moving = any(raised) and self._speed(features, raised) > self.velocity_threshold
@@ -124,8 +147,12 @@ class SignSegmenter:
         if not self.signing:
             self.preroll.append((features, now, self.speed))
             self.recent.append(moving)
+            while len(self.preroll) > self._n(self.preroll_frames, 0):
+                self.preroll.popleft()
+            while len(self.recent) > self._n(self.start_window, 2):
+                self.recent.popleft()
             # Start when enough of the last few frames were moving; one bad frame won't reset it.
-            if sum(self.recent) >= self.start_frames:
+            if sum(self.recent) >= self._n(self.start_frames):
                 self.signing = True
                 self.frames = [p[0] for p in self.preroll]
                 self.times = [p[1] for p in self.preroll]
@@ -140,7 +167,7 @@ class SignSegmenter:
             self.last_motion_idx = len(self.frames) - 1
 
         paused = now - self.last_motion_time >= self.word_pause
-        if paused or len(self.frames) >= self.max_frames:
+        if paused or len(self.frames) >= self._n(self.max_frames):
             return self._finish()
         return []
 
@@ -153,7 +180,7 @@ class SignSegmenter:
 
     # Trim trailing stillness, split back-to-back signs, drop clips that are too short.
     def _finish(self):
-        end = min(len(self.frames), self.last_motion_idx + 1 + self.tail_frames)
+        end = min(len(self.frames), self.last_motion_idx + 1 + self._n(self.tail_frames, 0))
         segment = np.asarray(self.frames[:end], dtype=np.float32)
         times = self.times[:end]
         speeds = self.speeds[:end]
@@ -161,18 +188,20 @@ class SignSegmenter:
 
         clips = []
         for a, b in self._split_at_valleys(speeds):
-            if b - a < self.min_frames:
+            if b - a < self._n(self.min_frames, 3):
                 self.discarded += 1
             else:
-                clips.append({"frames": segment[a:b], "t0": times[a], "t1": times[b - 1]})
+                clips.append({"frames": segment[a:b], "times": np.asarray(times[a:b], dtype=np.float64),
+                              "t0": times[a], "t1": times[b - 1]})
         self.clips_in_sentence += len(clips)
         return clips
 
     # [(start, end)] pieces of a segment, cut where the speed dips for a few frames.
     def _split_at_valleys(self, speeds):
         n = len(speeds)
-        if n < self.split_min_length:
+        if n < self._n(self.split_min_length):
             return [(0, n)]
+        min_frames, valley_frames = self._n(self.min_frames, 3), self._n(self.valley_frames)
 
         slow = np.asarray(speeds) < self.valley_speed
         cuts, last, i = [], 0, 0
@@ -185,7 +214,7 @@ class SignSegmenter:
                 j += 1
             mid = (i + j) // 2
             # Both sides of the cut must be long enough to be a sign.
-            if j - i >= self.valley_frames and mid - last >= self.min_frames and n - mid >= self.min_frames:
+            if j - i >= valley_frames and mid - last >= min_frames and n - mid >= min_frames:
                 cuts.append(mid)
                 last = mid
             i = j

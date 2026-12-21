@@ -12,7 +12,10 @@ model:
 
 paths:
   class_mapping: class_mapping.json
-  checkpoint: best_model4.pth   # change to the 100-class checkpoint file name
+  checkpoint: best_model6.pth   # 100-class model (trained 2026-12-21)
+
+calibration:
+  temperature: 0.971         # from temperature.json of the same training run
 
 device:
   use_cuda: true
@@ -25,8 +28,10 @@ recognition:
   accept_confidence: 0.50   # below this a sign is marked uncertain (shown in the review, not guessed)
   min_margin: 0.20          # top-1 must beat top-2 by this much to be accepted
   noise_confidence: 0.20    # below this a clip is dropped as noise
+  model_fps: 30              # frame rate of the training videos; live clips are resampled to it
 
 motion:
+  reference_fps: 30         # all frame counts in this file are meant at this rate; they adapt to the real rate
   velocity_threshold: 0.0032
   start_frames: 3           # moving frames needed...
   start_window: 3           # ...out of this many recent frames

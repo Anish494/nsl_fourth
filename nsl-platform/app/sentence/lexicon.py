@@ -1,6 +1,6 @@
 """Everything the sentence builder knows about the model's 100 classes.
 
-    52 word signs    English class names, as in class_mapping.json ("I or Me", "Read", ...)
+    52 word signs    English class names ("I or Me", "Read", ...) or Nepali folder names (नमस्ते, पढ्नु, ...)
     36 consonants    NSL23 folder names produced by arrange_nsl23.py (KA, KHA, ..., GYA)
     12 vowels        A, AA, I, II, U, UU, E, AI, O, AU, AM, AH  (RI is also understood if you train it)
 
@@ -16,7 +16,10 @@ Word entries
 Nothing here makes decisions. builder.py reads these tables.
 """
 
+import json
+import re
 import unicodedata
+from pathlib import Path
 
 PERSON, NOUN, PLACE, TIME, QUESTION, VERB = "person", "noun", "place", "time", "question", "verb"
 ADJECTIVE, SYMPTOM, GREETING, ANSWER = "adjective", "symptom", "greeting", "answer"
@@ -115,6 +118,13 @@ SPELLED_WORDS = {
     "ऊ":    person("ऊ", "3sg", "उसले", "उसलाई"),
     "उनी":  person("उनी", "3m", "उनले", "उनलाई"),
     "उहाँ": person("उहाँ", "hon", "उहाँले", "उहाँलाई"),
+    # possessives: they belong to the next thing or place (मेरो घर); "possessive" = the owner's agreement
+    "मेरो":    {"ne": "मेरो", "pos": NOUN, "possessive": "1sg"},
+    "हाम्रो":   {"ne": "हाम्रो", "pos": NOUN, "possessive": "1pl"},
+    "तिम्रो":   {"ne": "तिम्रो", "pos": NOUN, "possessive": "2"},
+    "तपाईंको": {"ne": "तपाईंको", "pos": NOUN, "possessive": "hon"},
+    "उसको":    {"ne": "उसको", "pos": NOUN, "possessive": "3sg"},
+    "उनको":    {"ne": "उनको", "pos": NOUN, "possessive": "3m"},
 }
 
 CONSONANTS = {
@@ -141,17 +151,94 @@ HALANT = "्"
 WORD, LETTER, UNKNOWN = "word", "letter", "unknown"
 
 # Letter folders may be named with the letter itself ("म", "आ", "क्ष") instead of the code ("MA", "AA", "KSHA").
-# Both work: every label is turned into the code first.
+# Letters must match exactly: इ / ई and उ / ऊ are different classes.
 LETTER_ALIASES = {**{ne: code for code, ne in CONSONANTS.items()},
                   **{ne: code for code, (ne, _sign) in VOWELS.items()}}
 
+# Word folders may be named in Nepali. The Nepali form in WORDS always works; these are other common spellings.
+# "म" alone is the letter MA, so name the I/Me word folder "म (शब्द)" (or "I or Me").
+# Anything else: add it to sign_model/label_aliases.json, e.g. {"मेरो": "I or Me"}.
+WORD_SPELLINGS = {
+    "I or Me": ["म (शब्द)", "म शब्द", "म-शब्द", "I", "Me"],
+    "You": ["तपाई", "तपाइँ", "तपाईँ"],
+    "Mother": ["मुमा", "ममी"],
+    "Father": ["बुवा", "बाबा", "बा"],
+    "Elder Brother": ["दाई", "दाजु"],
+    "Doctor": ["डक्टर"],
+    "Book": ["पुस्तक"],
+    "Injection": ["इन्जेक्सन", "इन्जेक्शन"],
+    "Bandage": ["ब्यान्डेज"],
+    "Ambulance": ["एम्बुलेंस"],
+    "Here": ["यहा", "यता"],
+    "Left": ["बाया", "देब्रे"],
+    "Right": ["दाया", "दाहिने"],
+    "Where": ["कहा"],
+    "Come": ["आउ", "आउन"],
+    "Go": ["जा", "जाउ", "जान"],
+    "Eat": ["खा", "खाना", "खान"],
+    "Read": ["पढ", "पढ्न", "पढाइ"],
+    "Play": ["खेल", "खेल्न"],
+    "Help": ["मद्दत", "सहयोग", "मदत", "सहयोग गर्नु"],
+    "Headache": ["टाउको दुख्नु", "टाउको दुखेको", "टाउको दुख्यो"],
+    "Namaste": ["नमस्कार"],
+    "Yes": ["हजुर"],
+    "No": ["हैन", "छैन"],
+}
+
+
+def _loose(text):
+    """Spelling-tolerant key for word names: ी=ि, ू=ु, ँ=ं, ङ्=ं, व=ब, श/ष=स, no spaces or punctuation,
+    no number prefix ("01_नमस्ते"), English in lower case."""
+    t = unicodedata.normalize("NFC", str(text)).strip().lower()
+    t = re.sub(r"^[0-9०-९]+\s*[._\-)]*\s*", "", t)
+    for a, b in (("\u200d", ""), ("\u200c", ""), ("ी", "ि"), ("ू", "ु"), ("ँ", "ं"), ("ङ्", "ं"),
+                 ("व", "ब"), ("श", "स"), ("ष", "स"), ("ई", "इ"), ("ऊ", "उ")):
+        t = t.replace(a, b)
+    return re.sub(r"[\s_\-().,।]+", "", t)
+
+
+def _word_keys():
+    keys = {}
+    for code, entry in WORDS.items():
+        names = [code, *WORD_SPELLINGS.get(code, [])]
+        if entry["ne"] not in LETTER_ALIASES:          # "म" stays the letter
+            names.append(entry["ne"])
+        for name in names:
+            key = _loose(name)
+            if keys.get(key, code) != code:
+                raise ValueError(f"word spelling {name!r} is used for both {keys[key]} and {code}")
+            keys[key] = code
+    return keys
+
+
+WORD_KEYS = _word_keys()
+EXTRA_ALIASES = {}          # {"folder name": "class"} from sign_model/label_aliases.json, see load_aliases()
+ALIAS_FILE = Path(__file__).resolve().parents[2] / "sign_model" / "label_aliases.json"
+
+
+def load_aliases(path):
+    """Read the optional alias file. Keys starting with "_" are comments."""
+    path = Path(path)
+    EXTRA_ALIASES.clear()
+    if path.exists():
+        for name, target in json.loads(path.read_text(encoding="utf-8-sig")).items():
+            if not str(name).startswith("_"):
+                EXTRA_ALIASES[unicodedata.normalize("NFC", str(name).strip())] = str(target).strip()
+    return dict(EXTRA_ALIASES)
+
 
 def canonical(label):
-    """Class name as the builder knows it: a Devanagari letter folder name becomes its code (म -> MA)."""
+    """Class name as the builder knows it: a letter becomes its code (म -> MA, क्ष -> KSHA) and a Nepali word
+    folder becomes the word's code (नमस्ते -> Namaste, मंगलबार -> Tuesday). Unknown names come back unchanged."""
     if not isinstance(label, str):
         return label
     clean = unicodedata.normalize("NFC", label.strip())
-    return LETTER_ALIASES.get(clean, clean)
+    clean = unicodedata.normalize("NFC", EXTRA_ALIASES.get(clean, clean))
+    if clean in WORDS or clean in CONSONANTS or clean in VOWELS:
+        return clean
+    if clean in LETTER_ALIASES:
+        return LETTER_ALIASES[clean]
+    return WORD_KEYS.get(_loose(clean), clean)
 
 
 def kind_of(label):
@@ -188,3 +275,9 @@ def entry_for_spelled(text):
 def check_labels(labels):
     """Class names the sentence builder does not know (they would be shown as-is)."""
     return sorted(label for label in labels if kind_of(label) == UNKNOWN)
+
+
+try:
+    load_aliases(ALIAS_FILE)
+except (OSError, ValueError) as error:          # a broken alias file must not stop the server
+    print(f"sentence builder: could not read {ALIAS_FILE.name}: {error}")

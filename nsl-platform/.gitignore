@@ -10,6 +10,7 @@ __pycache__/
 # Environment variables
 .env
 .env.*
+!.env.example
 
 # IDE
 .vscode/
@@ -36,3 +37,5 @@ Thumbs.db
 
 data/*.db
 Dataset/
+data/*.db.bak
+data/chroma/

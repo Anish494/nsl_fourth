@@ -1,5 +1,5 @@
 project:
-  num_classes: 52
+  num_classes: 100          # 52 word signs + 36 consonants + 12 vowels (class_mapping.json must match)
   feature_dim: 199
   fixed_length: 100
 
@@ -12,25 +12,30 @@ model:
 
 paths:
   class_mapping: class_mapping.json
-  checkpoint: best_model4.pth
+  checkpoint: best_model4.pth   # change to the 100-class checkpoint file name
 
 device:
   use_cuda: true
 
 recognition:
-  min_frames: 10
-  max_frames: 90
-  preroll_frames: 5
-  tail_frames: 5
-  accept_confidence: 0.50
-  min_margin: 0.20
+  min_frames: 10            # shorter clips are discarded as noise
+  max_frames: 90            # force-classify a clip this long (must be <= project.fixed_length)
+  preroll_frames: 5         # frames kept from before motion started
+  tail_frames: 5            # still frames kept after the last motion
+  accept_confidence: 0.50   # below this a sign is marked uncertain (shown in the review, not guessed)
+  min_margin: 0.20          # top-1 must beat top-2 by this much to be accepted
+  noise_confidence: 0.20    # below this a clip is dropped as noise
 
 motion:
   velocity_threshold: 0.0032
-  start_frames: 3
-  start_window: 3
+  start_frames: 3           # moving frames needed...
+  start_window: 3           # ...out of this many recent frames
   smoothing: 0.5
   require_raised_hands: true
   use_hip_line: false
   rest_line: 0.90
-  word_pause_seconds: 0.2
+  word_pause_seconds: 0.2   # stillness that ends one sign
+  sentence_pause_seconds: 1.5   # stillness (or hands down) that ends the sentence
+  valley_speed: 0.004       # speed below this counts as a slow-down between two signs
+  valley_frames: 2          # the slow-down must last this many frames to be a cut point
+  split_min_length: 40      # only try to split clips at least this long (two signs)

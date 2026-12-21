@@ -212,8 +212,6 @@ function Room({ initial }) {
   }, [rec.units, rec.composing, finishSentence]);
 
   // Markers the signer adds while fingerspelling
-  const addMarker = (kind) => setRec((r) => (r.units.at(-1)?.kind === 'letter' ? { ...r, units: [...r.units, { id: uid(), kind }] } : r));
-  const clearSigns = () => setRec((r) => ({ ...r, units: [] }));
   const typeInstead = () => composer.current?.focus();
 
   /* ---- Backend meetings: everyone's messages and changes arrive over the meeting socket ---- */
@@ -273,7 +271,6 @@ function Room({ initial }) {
     E: () => review.head && review.startEdit(review.head.id),
     R: () => review.head && review.reject(review.head.id),
     'Shift+R': () => lastMine && voice.replay(lastMine),
-    J: () => addMarker('join'),
   }, settings.shortcuts && mode === 'sign');
 
   function toggleMic() {
@@ -355,8 +352,7 @@ function Room({ initial }) {
               rec={landmarks.status === 'error'
                 ? { ...rec, connection: 'error', reason: `Hand tracking couldn't start (${landmarks.error}). Check your internet connection: MediaPipe loads from a CDN.` }
                 : { ...rec, engine: realMode ? landmarks.status : 'demo', fps: landmarks.fps }}
-              onTypeInstead={typeInstead} onRetry={() => setSignKey((k) => k + 1)}
-              onJoin={() => addMarker('join')} onSpace={() => addMarker('space')} onFinish={finishSentence} onClearSigns={clearSigns} />
+              onTypeInstead={typeInstead} onRetry={() => setSignKey((k) => k + 1)} />
           ) : (
             <section className="card"><div className="row spread"><h2 style={{ margin: 0 }}>Your camera</h2><Badge tone={camera.status === 'ready' ? 'teal' : ''}>{camera.status === 'ready' ? 'Live' : 'Off'}</Badge></div>
               <div className="cam-state" style={{ marginTop: '.6rem' }}>{camera.status === 'ready' ? <video ref={camera.ref} autoPlay muted playsInline aria-label="Your camera preview" /> : <span>{mode === 'type' ? 'Camera is not needed for typing' : camera.status === 'prompt' ? <button className="btn primary" onClick={camera.request}>Allow camera</button> : 'Camera is off'}</span>}</div>

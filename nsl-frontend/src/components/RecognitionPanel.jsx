@@ -9,11 +9,10 @@ const label = (w) => (w === 'I or Me' ? 'I' : w);
 
   Signs are never confirmed one by one. Every clip goes into "Signed so far" in signing order; the signer
   checks the finished sentence once, in the sentence review.
-  Fingerspelled letters are shown as letters; Join (्) joins the next letter to the previous one (स + त -> स्त)
-  and Next word starts a new fingerspelled word without waiting for a pause.
+  The signer does nothing per sign or letter: the server ends the sentence after a pause, and the sentence
+  builder decides where fingerspelled words end and which letters form conjuncts.
 */
-function SignedSoFar({ units, busy, onJoin, onSpace, onFinish, onClear }) {
-  const lastIsLetter = units.at(-1)?.kind === 'letter';
+function SignedSoFar({ units }) {
   return (
     <div style={{ marginTop: '.5rem' }}>
       <p className="small" style={{ margin: 0 }}>
@@ -31,17 +30,11 @@ function SignedSoFar({ units, busy, onJoin, onSpace, onFinish, onClear }) {
           );
         })}
       </p>
-      <div className="row" style={{ gap: '.35rem', marginTop: '.4rem', flexWrap: 'wrap' }}>
-        {lastIsLetter && <button type="button" className="btn sm" onClick={onJoin} title="Join the next letter to this one (halant)">Join ्</button>}
-        {lastIsLetter && <button type="button" className="btn sm" onClick={onSpace}>Next word</button>}
-        <button type="button" className="btn sm" disabled={busy} onClick={onFinish}>Finish sentence</button>
-        <button type="button" className="btn ghost sm" disabled={busy} onClick={onClear}>Clear</button>
-      </div>
     </div>
   );
 }
 
-export default function RecognitionPanel({ camera, cameraOn, name, rec, overlayRef, onTypeInstead, onRetry, onJoin, onSpace, onFinish, onClearSigns }) {
+export default function RecognitionPanel({ camera, cameraOn, name, rec, overlayRef, onTypeInstead, onRetry }) {
   const real = rec.engine && rec.engine !== 'demo';
   const { settings } = useSettings();
   const camBlocked = cameraOn && ['prompt', 'denied', 'unsupported'].includes(camera.status);
@@ -122,7 +115,7 @@ export default function RecognitionPanel({ camera, cameraOn, name, rec, overlayR
         )}
 
         {(state === 'processing' || state === 'tracking' || state === 'lost') && rec.units?.length > 0 && (
-          <SignedSoFar units={rec.units} busy={rec.composing} onJoin={onJoin} onSpace={onSpace} onFinish={onFinish} onClear={onClearSigns} />
+          <SignedSoFar units={rec.units} />
         )}
       </div>
     </section>

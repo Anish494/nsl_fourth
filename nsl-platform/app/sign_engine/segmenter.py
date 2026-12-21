@@ -1,4 +1,14 @@
-"""Cut the live landmark stream into one clip per sign."""
+"""Cut the live landmark stream into one clip per sign (the dynamic window).
+
+    idle -> signing   when raised hands start moving (enough moving frames among the last few)
+    signing -> idle   after a short pause (word_pause_seconds), or when the clip reaches max_frames
+    back-to-back signs with no pause are split where the hand speed dips (a "valley")
+    a longer pause (sentence_pause_seconds) after at least one clip ends the sentence
+
+Each clip comes back with the time of its first and last frame, so the sentence builder can tell
+letters of one fingerspelled word (close together) from letters of two words (a gap between them).
+Word order is kept: clips are returned in the order they were signed.
+"""
 
 import time
 from collections import deque
@@ -13,15 +23,12 @@ HIP_VISIBILITY = (118, 123)
 
 
 class SignSegmenter:
-    # Idle -> signing when raised hands start moving; signing -> idle after a pause.
-    # Returns one complete clip per sign, like the whole-sign clips used in training.
-
     def __init__(self, config):
         rec, mot = config["recognition"], config["motion"]
         self.min_frames = rec["min_frames"]
         self.max_frames = rec["max_frames"]
         self.tail_frames = rec["tail_frames"]
-        self.preroll = deque(maxlen=rec["preroll_frames"])
+        self.preroll_frames = rec["preroll_frames"]
 
         self.velocity_threshold = mot["velocity_threshold"]
         self.start_frames = mot["start_frames"]
@@ -31,8 +38,15 @@ class SignSegmenter:
         self.require_raised = mot["require_raised_hands"]
         self.rest_line = mot["rest_line"]
         self.word_pause = mot["word_pause_seconds"]
+        self.sentence_pause = mot.get("sentence_pause_seconds", 1.5)
+
+        # Splitting a clip that holds two signs signed without a pause
+        self.valley_speed = mot.get("valley_speed", 0.004)
+        self.valley_frames = mot.get("valley_frames", 2)
+        self.split_min_length = mot.get("split_min_length", 2 * self.min_frames + self.valley_frames)
 
         self.discarded = 0
+        self.split_count = 0
         self.reset()
 
     # Full reset, used at startup and when the user clears everything.
@@ -43,13 +57,16 @@ class SignSegmenter:
         self.seen = [False, False]      # debug: hands detected in the last frame
         self.raised = [False, False]    # debug: hands counted as raised
         self.last_motion_time = time.monotonic()
+        self.clips_in_sentence = 0      # clips returned since the last sentence end
 
     # Drop the segment in progress but keep motion tracking state.
     def _clear_segment(self):
         self.signing = False
         self.frames = []
-        self.preroll.clear()
-        self.recent = deque(maxlen=self.start_window)   # moving flags of the last few frames
+        self.times = []
+        self.speeds = []                # smoothed hand speed of each frame in the segment
+        self.preroll = deque(maxlen=self.preroll_frames)       # (features, time, speed) before motion
+        self.recent = deque(maxlen=self.start_window)          # moving flags of the last few frames
         self.last_motion_idx = 0
 
     @property
@@ -60,7 +77,7 @@ class SignSegmenter:
     def idle_for(self, now):
         return now - self.last_motion_time
 
-    # Frames collected so far, for the live preview.
+    # Frames collected so far, for a live preview.
     def current(self):
         return np.asarray(self.frames, dtype=np.float32)
 
@@ -91,8 +108,11 @@ class SignSegmenter:
         self.speed = self.smoothing * raw + (1 - self.smoothing) * self.speed
         return self.speed
 
-    # Feed one frame; returns a finished clip (frames, 291) or None.
     def update(self, features, now):
+        """Feed one frame. Returns a list of finished clips (usually empty, sometimes one or two).
+
+        Each clip is {"frames": (n, 291) float32, "t0": seconds, "t1": seconds}.
+        """
         raised = self._raised_hands(features)
         self.raised = raised
         moving = any(raised) and self._speed(features, raised) > self.velocity_threshold
@@ -102,38 +122,81 @@ class SignSegmenter:
             self.last_motion_time = now
 
         if not self.signing:
-            self.preroll.append(features)
+            self.preroll.append((features, now, self.speed))
             self.recent.append(moving)
             # Start when enough of the last few frames were moving; one bad frame won't reset it.
             if sum(self.recent) >= self.start_frames:
                 self.signing = True
-                self.frames = list(self.preroll)
+                self.frames = [p[0] for p in self.preroll]
+                self.times = [p[1] for p in self.preroll]
+                self.speeds = [p[2] for p in self.preroll]
                 self.last_motion_idx = len(self.frames) - 1
-            return None
+            return []
 
         self.frames.append(features)
+        self.times.append(now)
+        self.speeds.append(self.speed)
         if moving:
             self.last_motion_idx = len(self.frames) - 1
 
         paused = now - self.last_motion_time >= self.word_pause
         if paused or len(self.frames) >= self.max_frames:
             return self._finish()
-        return None
+        return []
 
-    # Trim trailing stillness, drop clips that are too short, return the rest.
+    def sentence_ended(self, now):
+        """True once, when the signer has been still for sentence_pause seconds after signing."""
+        if self.clips_in_sentence and not self.signing and self.idle_for(now) >= self.sentence_pause:
+            self.clips_in_sentence = 0
+            return True
+        return False
+
+    # Trim trailing stillness, split back-to-back signs, drop clips that are too short.
     def _finish(self):
         end = min(len(self.frames), self.last_motion_idx + 1 + self.tail_frames)
         segment = np.asarray(self.frames[:end], dtype=np.float32)
+        times = self.times[:end]
+        speeds = self.speeds[:end]
         self._clear_segment()
 
-        if len(segment) < self.min_frames:
-            self.discarded += 1
-            return None
-        return segment
+        clips = []
+        for a, b in self._split_at_valleys(speeds):
+            if b - a < self.min_frames:
+                self.discarded += 1
+            else:
+                clips.append({"frames": segment[a:b], "t0": times[a], "t1": times[b - 1]})
+        self.clips_in_sentence += len(clips)
+        return clips
+
+    # [(start, end)] pieces of a segment, cut where the speed dips for a few frames.
+    def _split_at_valleys(self, speeds):
+        n = len(speeds)
+        if n < self.split_min_length:
+            return [(0, n)]
+
+        slow = np.asarray(speeds) < self.valley_speed
+        cuts, last, i = [], 0, 0
+        while i < n:
+            if not slow[i]:
+                i += 1
+                continue
+            j = i
+            while j < n and slow[j]:
+                j += 1
+            mid = (i + j) // 2
+            # Both sides of the cut must be long enough to be a sign.
+            if j - i >= self.valley_frames and mid - last >= self.min_frames and n - mid >= self.min_frames:
+                cuts.append(mid)
+                last = mid
+            i = j
+
+        self.split_count += len(cuts)
+        edges = [0] + cuts + [n]
+        return list(zip(edges[:-1], edges[1:]))
 
 
-# Accept a segment prediction only if it is confident and clearly ahead of the runner-up.
 def accept_prediction(result, min_confidence, min_margin):
+    """Accept a clip's prediction only if it is confident and clearly ahead of the runner-up."""
     if result is None:
         return None, "no prediction"
 

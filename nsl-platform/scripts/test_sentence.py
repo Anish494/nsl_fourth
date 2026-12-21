@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.sentence.api_models import SentenceBuildOut, SentenceBuildRequest  # noqa: E402
 from app.sentence import build, conjugate  # noqa: E402
 from app.sentence.letters import WordList, compose, spell  # noqa: E402
-from app.sentence.lexicon import CONSONANTS, VOWELS, WORDS, check_labels  # noqa: E402
+from app.sentence.lexicon import CONSONANTS, VOWELS, WORDS, canonical, check_labels  # noqa: E402
 from app.sign_engine.segmenter import SignSegmenter  # noqa: E402
 
 failures = []
@@ -169,6 +169,16 @@ check("noise is dropped", (result["text"], result["dropped"]), ("म घर ज�
 check("folder names म, आ, र", text("र", "आ", "म", "Come"), "राम आउनुहुन्छ।")
 check("conjunct and vowel sign from Devanagari names", text("न", "म", "स", "+", "त", "ए"), "नमस्ते।")
 check("क्ष / अं folder names", (text("क्ष", "म", "आ"), text("क", "आ", "अं")), ("क्षमा।", "कां।"))
+
+# Word folders named in Nepali work the same as the English names
+check("Nepali word folders", text("म (शब्द)", "घर", "जानु"), "म घर जान्छु।")
+check("…same as English", text("म (शब्द)", "घर", "जानु"), text("I or Me", "Home", "Go"))
+check("…symptom sentence", text("म (शब्द)", "ज्वरो"), "मलाई ज्वरो आएको छ।")
+check("…मंगलबार / मङ्गलबार, बिहिबार", [canonical(x) for x in ("मंगलबार", "मङ्गलबार", "बिहिबार", "01_नमस्ते")],
+      ["Tuesday", "Tuesday", "Thursday", "Namaste"])
+check("…म alone stays the letter, ई ≠ इ", [canonical(x) for x in ("म", "ई", "इ")], ["MA", "II", "I"])
+nepali_folders = [w["ne"] for k, w in WORDS.items() if k != "I or Me"] + ["म (शब्द)"]
+check("all 52 Nepali word names are known", (check_labels(nepali_folders), len({canonical(x) for x in nepali_folders})), ([], 52))
 
 # A spelling picked in the review replaces the letters
 result = build([{"kind": "spelled", "text": "म", "conf": 0.8}] + units("Home", "Go"))

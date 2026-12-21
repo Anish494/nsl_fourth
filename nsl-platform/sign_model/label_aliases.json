@@ -1,0 +1,4 @@
+{
+  "_help": "Only needed for folder names the builder does not recognise. Left: your folder name. Right: the class (English name from lexicon.py, or a letter code like KA). Example below.",
+  "मेरो": "I or Me"
+}

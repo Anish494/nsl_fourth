@@ -27,6 +27,7 @@ Re-running skips samples that already have an .npy, so it can be stopped and res
 import argparse
 import csv
 import sys
+import unicodedata
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
@@ -38,10 +39,15 @@ IMAGE_EXT = {".jpg", ".jpeg", ".png", ".bmp"}
 RAW_DIM = 291
 
 
+def folder_key(name: str) -> str:
+    """Case-insensitive, and the same Unicode form for Devanagari that looks identical but is stored differently."""
+    return unicodedata.normalize("NFC", name.strip()).upper()
+
+
 def read_labels(path: Path):
     """labels.csv with columns folder,letter[,type,videos] -> {FOLDER: row}. Matching ignores case and order."""
     with path.open(encoding="utf-8-sig") as f:
-        return {r["folder"].strip().upper(): r for r in csv.DictReader(f)}
+        return {folder_key(r["folder"]): r for r in csv.DictReader(f)}
 
 
 def find_samples(root: Path, labels: dict | None):
@@ -49,11 +55,11 @@ def find_samples(root: Path, labels: dict | None):
     The label is the letter from labels.csv when given, otherwise the folder name."""
     samples, found = [], {}
     for folder in sorted(p for p in root.iterdir() if p.is_dir()):
-        key = folder.name.strip().upper()
+        key = folder_key(folder.name)
         if labels is not None and key not in labels:
             print(f"  skipped folder {folder.name}: not in labels.csv", file=sys.stderr)
             continue
-        label = labels[key]["letter"].strip() if labels is not None else folder.name
+        label = unicodedata.normalize("NFC", labels[key]["letter"].strip()) if labels is not None else folder.name
         n = 0
         for item in sorted(folder.iterdir()):
             if item.is_file() and item.suffix.lower() in VIDEO_EXT:

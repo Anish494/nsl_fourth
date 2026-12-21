@@ -5,22 +5,53 @@ const label = (w) => (w === 'I or Me' ? 'I' : w);
 
 /*
   Camera and recognition states (page 21), shown in the left column of the live room.
-  Priority: camera permission → recognition error → low-confidence word → forming a sentence → hands lost → tracking.
+  Priority: camera permission → recognition error → forming a sentence → hands lost → tracking.
 
-  Low confidence is word-level. Confident words go straight into the sentence being formed without asking.
-  Only an uncertain word stops and asks; the sentence waits until the signer picks a word, types, or skips it.
+  Signs are never confirmed one by one. Every clip goes into "Signed so far" in signing order; the signer
+  checks the finished sentence once, in the sentence review.
+  Fingerspelled letters are shown as letters; Join (्) joins the next letter to the previous one (स + त -> स्त)
+  and Next word starts a new fingerspelled word without waiting for a pause.
 */
-export default function RecognitionPanel({ camera, cameraOn, name, rec, overlayRef, onChoose, onSkip, onTypeInstead, onRetry }) {
+function SignedSoFar({ units, busy, onJoin, onSpace, onFinish, onClear }) {
+  const lastIsLetter = units.at(-1)?.kind === 'letter';
+  return (
+    <div style={{ marginTop: '.5rem' }}>
+      <p className="small" style={{ margin: 0 }}>
+        Signed so far:{' '}
+        {units.map((u, i) => {
+          if (u.kind === 'join') return <strong key={u.id} aria-label="joined">्</strong>;
+          if (u.kind === 'space') return <span key={u.id} aria-label="next word"> · </span>;
+          const next = units[i + 1];
+          const gap = u.kind === 'letter' && next?.kind === 'letter' ? '\u2009' : ' ';
+          const text = u.kind === 'letter' ? (u.text || u.label) : (u.text ? `${u.text}` : label(u.label));
+          return (
+            <span key={u.id} lang="ne" style={{ fontWeight: 700 }}>
+              {text}{gap}
+            </span>
+          );
+        })}
+      </p>
+      <div className="row" style={{ gap: '.35rem', marginTop: '.4rem', flexWrap: 'wrap' }}>
+        {lastIsLetter && <button type="button" className="btn sm" onClick={onJoin} title="Join the next letter to this one (halant)">Join ्</button>}
+        {lastIsLetter && <button type="button" className="btn sm" onClick={onSpace}>Next word</button>}
+        <button type="button" className="btn sm" disabled={busy} onClick={onFinish}>Finish sentence</button>
+        <button type="button" className="btn ghost sm" disabled={busy} onClick={onClear}>Clear</button>
+      </div>
+    </div>
+  );
+}
+
+export default function RecognitionPanel({ camera, cameraOn, name, rec, overlayRef, onTypeInstead, onRetry, onJoin, onSpace, onFinish, onClearSigns }) {
   const real = rec.engine && rec.engine !== 'demo';
   const { settings } = useSettings();
   const camBlocked = cameraOn && ['prompt', 'denied', 'unsupported'].includes(camera.status);
   const errored = rec.connection === 'error' || rec.connection === 'closed';
   const starting = !camBlocked && !errored && (rec.engine === 'loading' || rec.connection === 'connecting' || (rec.engine === 'running' && !rec.connection));
-  const state = camBlocked ? 'camera' : errored ? 'error' : starting ? 'starting' : rec.lowWord ? 'low' : rec.composing ? 'processing' : rec.state === 'handsLost' ? 'lost' : 'tracking';
+  const state = camBlocked ? 'camera' : errored ? 'error' : starting ? 'starting' : rec.composing ? 'processing' : rec.state === 'handsLost' ? 'lost' : 'tracking';
   const pct = (v) => Math.round((v || 0) * 100);
   const handsText = rec.hands?.left && rec.hands?.right ? 'Both hands tracked' : rec.hands?.right || rec.hands?.left ? 'One hand tracked' : 'Looking for hands';
 
-  const cardTone = state === 'lost' || state === 'low' ? 'state-warn' : state === 'error' ? 'state-bad' : '';
+  const cardTone = state === 'lost' ? 'state-warn' : state === 'error' ? 'state-bad' : '';
 
   return (
     <section className={`card ${cardTone}`} aria-labelledby="rec-title">
@@ -73,22 +104,6 @@ export default function RecognitionPanel({ camera, cameraOn, name, rec, overlayR
           </div>
         )}
 
-        {state === 'low' && (
-          <div className="rec-card warn" role="group" aria-label="Uncertain sign">
-            <p className="row" style={{ gap: '.35rem', margin: 0, color: '#93370d', fontWeight: 700 }}><Icon name="alert" size={16} /> Not sure about this sign · {pct(rec.lowWord.confidence)}%</p>
-            <p style={{ fontSize: '1.1rem', margin: '.3rem 0' }}>“{label(rec.lowWord.top3[0].label)}”</p>
-            <p className="small" style={{ margin: '0 0 .3rem' }}>Pick the sign you made:</p>
-            <div className="chips">
-              {rec.lowWord.top3.map((t) => <button key={t.label} className="chip" onClick={() => onChoose(t.label)}>{label(t.label)}</button>)}
-            </div>
-            <div className="row" style={{ marginTop: '.5rem' }}>
-              <button className="btn sm" onClick={onTypeInstead}><Icon name="keyboard" size={14} /> Type instead</button>
-              <button className="btn ghost sm" onClick={onSkip}>Skip this sign</button>
-            </div>
-            <p className="small muted" style={{ margin: '.4rem 0 0' }}>The sentence waits until you choose.{rec.lowCount > 1 && ` ${rec.lowCount - 1} more uncertain sign${rec.lowCount > 2 ? 's' : ''} after this one.`}</p>
-          </div>
-        )}
-
         {state === 'processing' && (
           <div className="rec-card busy">
             <p className="row" style={{ gap: '.4rem', margin: 0, fontWeight: 600 }}><Spinner /> Forming a sentence…</p>
@@ -106,10 +121,12 @@ export default function RecognitionPanel({ camera, cameraOn, name, rec, overlayR
           </div>
         )}
 
-        {(state === 'processing' || state === 'tracking' || state === 'low') && rec.words?.length > 0 && (
-          <p className="small" style={{ margin: '.5rem 0 0' }}>Signed so far: <strong>{rec.words.map(label).join(' · ')}</strong></p>
+        {(state === 'processing' || state === 'tracking' || state === 'lost') && rec.units?.length > 0 && (
+          <SignedSoFar units={rec.units} busy={rec.composing} onJoin={onJoin} onSpace={onSpace} onFinish={onFinish} onClear={onClearSigns} />
         )}
       </div>
     </section>
   );
 }
+
+

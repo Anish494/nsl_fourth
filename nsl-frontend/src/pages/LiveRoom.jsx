@@ -18,7 +18,8 @@ import { useSentenceReview } from '../hooks/useSentenceReview.js';
 import { useShortcuts } from '../hooks/useShortcuts.js';
 import { useVoiceQueue } from '../hooks/useVoiceQueue.js';
 import { useT } from '../i18n/index.jsx';
-import { composeSentence, deleteMessage, editMessage, endMeeting, findRoom, getMeeting, hasClientMessage, postMessage } from '../services/api.js';
+import { deleteMessage, editMessage, endMeeting, findRoom, getMeeting, hasClientMessage, postMessage } from '../services/api.js';
+import { DEFAULT_OPTIONS, buildSentence } from '../services/sentence.js';
 import { SignClient, signSocketUrl } from '../services/signClient.js';
 import { toLine } from '../services/adapters.js';
 import { isReal } from '../services/backend.js';
@@ -29,7 +30,9 @@ import { useLandmarks } from '../sign/useLandmarks.js';
 import { clearLandmarks, drawLandmarks } from '../sign/drawLandmarks.js';
 import { startDictation } from '../services/speech.js';
 
-const PAUSE_MS = 2000; // quiet time after the last signed word before a sentence is formed
+// The server ends a sentence after a pause (sentence_end). This is only a fallback, for the demo recognizer and older servers.
+const FALLBACK_PAUSE_MS = 3000;
+const isSign = (u) => u.kind !== 'join' && u.kind !== 'space';
 const DEMO_LINES = [
   ['Ramesh K.', 'speech', 'Next, the venue booking. Who can confirm it?'],
   ['Sita P.', 'sign', 'I can call the venue this afternoon.'],
@@ -85,7 +88,10 @@ function Room({ initial }) {
   const [ending, setEnding] = useState(false);
   const [elapsed, setElapsed] = useState(meeting.minutes * 60);
   const [signKey, setSignKey] = useState(0);
-  const [rec, setRec] = useState({ connection: null, state: 'tracking', confidence: 0, handVisibility: 0, hands: {}, words: [], confs: [], lows: [], composing: false });
+  const [rec, setRec] = useState({ connection: null, state: 'tracking', confidence: 0, handVisibility: 0, hands: {}, units: [], composing: false, endAt: 0 });
+  const recRef = useRef(rec);
+  recRef.current = rec;
+  const building = useRef(false);
   const dictating = useRef(null);
   const fromSpeech = useRef(false);
   const composer = useRef(null);
@@ -129,16 +135,20 @@ function Room({ initial }) {
     if (conn.status === 'restored') announce('Back online. Transcript synced.');
   }, [conn.status, announce]);
 
-  /* ---- Sign recognition: words → (pause) → sentence → private review ---- */
+  /* ---- Sign recognition: signs and letters, in signing order → (pause) → one sentence → private review ---- */
+  // Nothing is asked per sign: the signer reviews the finished sentence once (accept, edit or reject).
   const onSignEvent = useCallback((e) => {
     if (e.type === 'connection') setRec((r) => ({ ...r, connection: e.connection, reason: e.reason || '' }));
     else if (e.type === 'state') setRec((r) => ({ ...r, state: e.state, confidence: e.confidence ?? r.confidence, handVisibility: e.handVisibility ?? r.handVisibility, hands: e.hands ?? r.hands }));
     else if (e.type === 'word') {
-      setRec((r) => (e.accepted
-        ? { ...r, words: [...r.words, e.word], confs: [...r.confs, e.confidence], changedAt: Date.now() }
-        // Uncertain signs queue up with the position where they were signed
-        : { ...r, lows: [...r.lows, { ...e, at: r.words.length }] }));
-    } else if (e.type === 'sentence') review.push({ text: e.text, confidence: e.confidence ?? 0.8 });
+      if (e.noise) return; // too unclear to be a sign: left out (the builder would drop it anyway)
+      const unit = {
+        id: uid(), kind: e.kind === 'letter' ? 'letter' : 'word', label: e.top3?.[0]?.label || e.word, text: e.text,
+        conf: e.confidence, top3: e.top3 || [], accepted: !!e.accepted, t0: e.t0, t1: e.t1,
+      };
+      setRec((r) => ({ ...r, units: [...r.units, unit], changedAt: Date.now() }));
+    } else if (e.type === 'sentenceEnd') setRec((r) => ({ ...r, endAt: Date.now() }));
+    else if (e.type === 'sentence') review.push({ text: e.text, confidence: e.confidence ?? 0.8 });
   }, [review.push]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -147,7 +157,7 @@ function Room({ initial }) {
     const url = signSocketUrl(realMode ? CONFIG.signWsUrl : '', { meeting: join.signMeeting || meeting.id, pin: join.signPin || pinFor(join.signMeeting || meeting.id), token: realMode ? getToken() : '' });
     const c = new SignClient({ url, onEvent: onSignEvent });
     client.current = c;
-    setRec((r) => ({ ...r, connection: null, reason: '', words: [], confs: [], lows: [] }));
+    setRec((r) => ({ ...r, connection: null, reason: '', units: [] }));
     c.start();
     return () => { c.stop(); client.current = null; };
   }, [mode, cameraOn, camera.status, signKey, onSignEvent]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -171,33 +181,40 @@ function Room({ initial }) {
   });
   useEffect(() => { if (landmarks.status !== 'running') clearLandmarks(overlay.current); }, [landmarks.status]);
 
-  useEffect(() => {
-    if (!rec.words.length || rec.lows.length || rec.composing) return undefined;
-    const timer = setTimeout(async () => {
-      const words = rec.words;
-      const confs = rec.confs;
-      setRec((r) => ({ ...r, composing: true }));
-      let text;
-      let unclear = true;
-      try { const res = await composeSentence(meeting.id, words); text = res.candidates[0]; unclear = res.unclear; } catch { text = words.join(' '); }
-      const confidence = Math.min(...confs) * (unclear ? 0.85 : 1);
-      review.push({ text, confidence, words });
-      setRec((r) => ({ ...r, composing: false, words: r.words.slice(words.length), confs: r.confs.slice(words.length) }));
-    }, PAUSE_MS);
-    return () => clearTimeout(timer);
-  }, [rec.words, rec.confs, rec.lows.length, rec.composing]); // eslint-disable-line react-hooks/exhaustive-deps
+  // One sentence from everything signed so far. Signs that arrive while it is being built wait for the next one.
+  const finishSentence = useCallback(async () => {
+    const units = recRef.current.units;
+    if (building.current || !units.some(isSign)) return;
+    building.current = true;
+    setRec((r) => ({ ...r, composing: true }));
+    try {
+      const build = await buildSentence(units, DEFAULT_OPTIONS);
+      if (build.text) {
+        const words = units.filter(isSign).map((u) => u.label);
+        review.push({ text: build.text, confidence: build.confidence, words, units, options: DEFAULT_OPTIONS, build });
+      }
+    } catch (err) {
+      toast({ tone: 'error', message: `Couldn't form the sentence: ${err.message}` });
+    } finally {
+      building.current = false;
+      setRec((r) => ({ ...r, composing: false, units: r.units.slice(units.length) }));
+    }
+  }, [review.push, toast]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // The chosen word goes back where it was signed, so word order is kept; later uncertain signs shift by one
-  const resolveLow = (word) => setRec((r) => {
-    const [first, ...rest] = r.lows;
-    if (!first) return r;
-    if (!word) return { ...r, lows: rest };
-    const at = Math.min(first.at, r.words.length);
-    const words = [...r.words]; const confs = [...r.confs];
-    words.splice(at, 0, word); confs.splice(at, 0, 0.9);
-    return { ...r, words, confs, lows: rest.map((l) => (l.at >= at ? { ...l, at: l.at + 1 } : l)), changedAt: Date.now() };
-  });
-  const typeInstead = () => { setRec((r) => ({ ...r, lows: [] })); composer.current?.focus(); };
+  // The server says the sentence is over (a long pause)
+  useEffect(() => { if (rec.endAt) finishSentence(); }, [rec.endAt, finishSentence]);
+
+  // Fallback: no sentence_end from the server for a while after the last sign
+  useEffect(() => {
+    if (!rec.units.some(isSign) || rec.composing) return undefined;
+    const timer = setTimeout(finishSentence, FALLBACK_PAUSE_MS);
+    return () => clearTimeout(timer);
+  }, [rec.units, rec.composing, finishSentence]);
+
+  // Markers the signer adds while fingerspelling
+  const addMarker = (kind) => setRec((r) => (r.units.at(-1)?.kind === 'letter' ? { ...r, units: [...r.units, { id: uid(), kind }] } : r));
+  const clearSigns = () => setRec((r) => ({ ...r, units: [] }));
+  const typeInstead = () => composer.current?.focus();
 
   /* ---- Backend meetings: everyone's messages and changes arrive over the meeting socket ---- */
   const onLive = useRef(null);
@@ -256,6 +273,7 @@ function Room({ initial }) {
     E: () => review.head && review.startEdit(review.head.id),
     R: () => review.head && review.reject(review.head.id),
     'Shift+R': () => lastMine && voice.replay(lastMine),
+    J: () => addMarker('join'),
   }, settings.shortcuts && mode === 'sign');
 
   function toggleMic() {
@@ -336,8 +354,9 @@ function Room({ initial }) {
             <RecognitionPanel camera={camera} cameraOn={cameraOn} name={name} overlayRef={overlay}
               rec={landmarks.status === 'error'
                 ? { ...rec, connection: 'error', reason: `Hand tracking couldn't start (${landmarks.error}). Check your internet connection: MediaPipe loads from a CDN.` }
-                : { ...rec, lowWord: rec.lows[0] || null, lowCount: rec.lows.length, engine: realMode ? landmarks.status : 'demo', fps: landmarks.fps }}
-              onChoose={resolveLow} onSkip={() => resolveLow(null)} onTypeInstead={typeInstead} onRetry={() => setSignKey((k) => k + 1)} />
+                : { ...rec, engine: realMode ? landmarks.status : 'demo', fps: landmarks.fps }}
+              onTypeInstead={typeInstead} onRetry={() => setSignKey((k) => k + 1)}
+              onJoin={() => addMarker('join')} onSpace={() => addMarker('space')} onFinish={finishSentence} onClearSigns={clearSigns} />
           ) : (
             <section className="card"><div className="row spread"><h2 style={{ margin: 0 }}>Your camera</h2><Badge tone={camera.status === 'ready' ? 'teal' : ''}>{camera.status === 'ready' ? 'Live' : 'Off'}</Badge></div>
               <div className="cam-state" style={{ marginTop: '.6rem' }}>{camera.status === 'ready' ? <video ref={camera.ref} autoPlay muted playsInline aria-label="Your camera preview" /> : <span>{mode === 'type' ? 'Camera is not needed for typing' : camera.status === 'prompt' ? <button className="btn primary" onClick={camera.request}>Allow camera</button> : 'Camera is off'}</span>}</div>
@@ -365,7 +384,7 @@ function Room({ initial }) {
           )}
           {mode === 'sign' && settings.shortcuts && (
             <div className="shortcuts" aria-label="Keyboard shortcuts">
-              <div><span className="kbd">A</span> Accept</div><div><span className="kbd">E</span> Edit</div><div><span className="kbd">R</span> Reject</div><div><span className="kbd">Shift+R</span> Replay</div>
+              <div><span className="kbd">A</span> Accept</div><div><span className="kbd">E</span> Edit</div><div><span className="kbd">R</span> Reject</div><div><span className="kbd">Shift+R</span> Replay</div><div><span className="kbd">J</span> Join letters</div>
             </div>
           )}
 
@@ -416,3 +435,5 @@ function Room({ initial }) {
     </div>
   );
 }
+
+

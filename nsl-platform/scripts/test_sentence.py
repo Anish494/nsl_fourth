@@ -170,6 +170,14 @@ check("folder names म, आ, र", text("र", "आ", "म", "Come"), "रा�
 check("conjunct and vowel sign from Devanagari names", text("न", "म", "स", "+", "त", "ए"), "नमस्ते।")
 check("क्ष / अं folder names", (text("क्ष", "म", "आ"), text("क", "आ", "अं")), ("क्षमा।", "कां।"))
 
+# Fingerspelling the way people really do it: slow, with a letter sometimes read as a word or seen twice
+check("slow spelling stays one word (मेरो)", text("MA", ("gap", 1.0), "E", ("gap", 1.0), "RA", ("gap", 1.0), "O"), "मेरो।")
+check("a letter read as a word while spelling (र as राम्रो)",
+      text("MA", ("gap", 1.0), "E", ("gap", 1.0), ("Good", .45, "RA", .35), "RA", ("gap", .8), "O"), "मेरो।")
+check("a confident signed word next to letters stays a word", text("RA", "AA", "MA", ("Come", .93, "AA", .04)), "राम आउनुहुन्छ।")
+check("possessive + place + verb", text("MA", ("gap", 1.0), "E", ("gap", 1.0), "RA", ("gap", 1.0), "O", ("gap", 1.0), "Home", "Go"), "म मेरो घर जान्छु।")
+check("a pause still splits words when the word list says so", text("MA", ("gap", 1.2), "GHA", "RA", "Go"), "म घर जान्छु।")
+
 # Word folders named in Nepali work the same as the English names
 check("Nepali word folders", text("म (शब्द)", "घर", "जानु"), "म घर जान्छु।")
 check("…same as English", text("म (शब्द)", "घर", "जानु"), text("I or Me", "Home", "Go"))

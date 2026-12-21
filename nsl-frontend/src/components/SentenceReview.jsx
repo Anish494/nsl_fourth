@@ -4,6 +4,22 @@ import Icon, { Spinner } from './Icon.jsx';
 import { useSettings } from '../context/SettingsContext.jsx';
 import { useT } from '../i18n/index.jsx';
 
+/*
+  The signs behind a sentence, read-only, so the signer can see what was recognised.
+  The signer reviews the whole sentence only: Accept, Edit (fix any word by typing) or Reject.
+  Nothing is asked per sign.
+*/
+function SignedWords({ item }) {
+  const tokens = item.build?.tokens || [];
+  if (!tokens.length) return null;
+  return (
+    <p className="small muted" style={{ margin: '.45rem 0 0' }}>
+      Signed: <span lang="ne">{tokens.map((tk) => tk.text).join(' · ')}</span>
+      {item.build?.dropped > 0 && ` (${item.build.dropped} unclear movement${item.build.dropped > 1 ? 's' : ''} left out)`}
+    </p>
+  );
+}
+
 // Short description of what an edit changed, for example: added "afternoon" · 54 characters
 function diffNote(before, after) {
   const words = (t) => t.toLowerCase().replace(/[.,!?।;:"“”]/g, '').split(/\s+/).filter(Boolean);
@@ -123,7 +139,8 @@ export default function SentenceReview({ r, offline, voiceLabel, spokenIds = new
         <div style={{ marginTop: '.6rem' }}>
           {editing?.id === head.id ? <EditBox r={r} item={head} isHead t={t} /> : (
             <>
-              <div className="sentence" lang="ne">{head.text}</div>
+              <div className="sentence" lang="ne">{head.text}{head.rebuilding && <Spinner size={14} />}</div>
+              <SignedWords item={head} />
               {r.counting && <div className="bar" role="progressbar" aria-label="Time left before auto-accept" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(r.progress * 100)}><i style={{ width: `${r.progress * 100}%` }} /></div>}
               {head.confidence < 0.7 && <p className="notice warn small" style={{ marginTop: '.5rem' }}>Low confidence. Check this sentence carefully. The score is the model's estimate, not proof that it's right.</p>}
               <div className="row spread" style={{ marginTop: '.6rem' }}>
@@ -150,6 +167,7 @@ export default function SentenceReview({ r, offline, voiceLabel, spokenIds = new
                     <span className="q-text" lang="ne">{item.text}{item.edited && <span className="badge amber" style={{ marginLeft: '.4rem' }}>edited</span>}</span>
                     {i === 0 ? (r.counting ? <strong className="small" aria-label={`${Math.ceil(r.remaining)} seconds left`}>{Math.ceil(r.remaining)}s</strong> : null) : <span className="small muted">{t('review.queued')}</span>}
                     {actions(item, i === 0)}
+                    {i === 0 && <div style={{ flexBasis: '100%' }}><SignedWords item={item} /></div>}
                   </>
                 )}
               </li>
@@ -176,3 +194,5 @@ export default function SentenceReview({ r, offline, voiceLabel, spokenIds = new
     </section>
   );
 }
+
+

@@ -5,6 +5,9 @@ Pipeline
                    confidence/margin rule) stay in place, marked, with their alternatives.
     2. Group       Letters are collected into fingerspelled words. A run ends at a signed word, a
                    "space" marker, or a pause longer than LETTER_GAP seconds between letters.
+                   While spelling, a clip read as a word whose top 3 also has a letter is taken as that
+                   letter (र read as राम्रो in the middle of म-ए-र-ओ), and the same letter twice in a row
+                   with almost no gap is one letter seen twice (the hand settling into the shape).
     3. Spell       Each run becomes one Devanagari word (letters.spell: beam search + word list).
     4. Build       Mode "direct": the Nepali words in signing order (verbs in dictionary form).
                    Mode "rule": subject-object-verb order, verb conjugated for the subject and tense,
@@ -28,7 +31,11 @@ from app.sentence.lexicon import (
 )
 
 NOISE = 0.20            # below this a clip is dropped as noise
-LETTER_GAP = 0.8        # seconds between two letter clips that end a fingerspelled word
+LETTER_GAP = 2.0        # a pause this long between letters always ends a fingerspelled word
+SOFT_GAP = 0.8          # a pause this long MAY end a word: the word list decides (म|घर vs मेरो)
+SPLIT_COST = -2.3       # log-cost of starting a new word at a soft pause (log 0.1)
+REPEAT_GAP = 0.5        # the same letter again within this gap is one letter seen twice
+WORD_IN_SPELLING = 0.85 # a "word" between letters below this confidence may be a letter, if its top 3 has one
 UNSURE_FACTOR = 0.85    # sentence confidence factor when a word is uncertain or a spelling is unverified
 
 MODES = ("rule", "direct")
@@ -126,6 +133,32 @@ def _spelled_token(run, wordlist):
     }
 
 
+def _segment(run, wordlist, max_cuts=6):
+    """Split a run of letters into words at soft pauses, where that gives real words.
+
+    Signers pause between letters of one word too, so a pause alone can't decide. Every combination of cuts at
+    pauses of SOFT_GAP or more is spelled; each piece that is a real word earns spell()'s word bonus and every
+    cut costs SPLIT_COST. So म-(pause)-घ-र becomes म | घर, and म-(pause)-ए-(pause)-र-ओ stays मेरो.
+    """
+    if not run:
+        return []
+    soft = [i for i in range(1, len(run))
+            if not run[i].get("join_before") and _gap(run[i - 1], run[i]) is not None
+            and _gap(run[i - 1], run[i]) >= SOFT_GAP][:max_cuts]
+    best, best_score = [run], None
+    for mask in range(1 << len(soft)):
+        cuts = [soft[k] for k in range(len(soft)) if mask >> k & 1]
+        edges = [0] + cuts + [len(run)]
+        pieces = [run[a:b] for a, b in zip(edges[:-1], edges[1:])]
+        results = [spell(piece, wordlist) for piece in pieces]
+        if any(r is None for r in results):
+            continue
+        score = sum(r["score"] for r in results) + SPLIT_COST * len(cuts)
+        if best_score is None or score > best_score:
+            best, best_score = pieces, score
+    return best
+
+
 def _fixed_spelling(unit, wordlist):
     return {
         "id": unit["id"], "kind": "spelled", "label": None, "text": unit["text"],
@@ -133,6 +166,66 @@ def _fixed_spelling(unit, wordlist):
         "uncertain": False, "verified": unit["text"] in wordlist, "letters": None,
         "alternatives": [], "unit_ids": [unit["id"]],
     }
+
+
+def _gap(a, b):
+    """Seconds between the end of clip a and the start of clip b (None if unknown)."""
+    if a is None or b is None or a.get("t1") is None or b.get("t0") is None:
+        return None
+    return b["t0"] - a["t1"]
+
+
+def _as_letter(unit):
+    """The unit read as its most likely letter, if its top 3 has one."""
+    letters = [t for t in unit["top3"] if kind_of(t["label"]) == LETTER]
+    if not letters:
+        return None
+    best = max(letters, key=lambda t: t["conf"])
+    return {**unit, "kind": LETTER, "label": best["label"], "conf": best["conf"], "top3": letters,
+            "accepted": True, "was": unit["label"]}
+
+
+def _spelling_context(units, noise, letter_gap, notes):
+    """Fix the two mistakes the recogniser makes while someone fingerspells."""
+    signs = [i for i, u in enumerate(units) if u["kind"] not in ("join", "space", "spelled") and u["conf"] >= noise]
+
+    def near_letter(i, step):
+        k = signs.index(i) + step
+        if not 0 <= k < len(signs):
+            return False
+        j = signs[k]
+        other = units[j]
+        gap = _gap(units[i], other) if step > 0 else _gap(other, units[i])
+        between = units[min(i, j) + 1:max(i, j)]
+        return other["kind"] == LETTER and not any(b["kind"] == "space" for b in between) \
+            and (gap is None or gap < letter_gap)
+
+    # 1. a doubtful word between letters -> the letter in its top 3
+    for _ in range(2):                                  # twice, so two such clips in a row are both fixed
+        for i in signs:
+            unit = units[i]
+            if unit["kind"] == WORD and unit["conf"] < WORD_IN_SPELLING and (near_letter(i, -1) or near_letter(i, 1)):
+                letter = _as_letter(unit)
+                if letter:
+                    units[i] = letter
+                    notes.append(f"{display(unit['label'])} read as the letter {display(letter['label'])} (spelling)")
+
+    # 2. the same letter twice with almost no gap -> one letter
+    out, last = [], None
+    for unit in units:
+        if unit["kind"] == LETTER and unit["conf"] >= noise and last is not None and last["label"] == unit["label"]:
+            gap = _gap(last, unit)
+            if gap is not None and gap < REPEAT_GAP:
+                last["t1"] = unit["t1"]
+                last["conf"] = max(last["conf"], unit["conf"])
+                notes.append(f"{display(unit['label'])} seen twice in a row, kept once")
+                continue
+        out.append(unit)
+        if unit["kind"] == LETTER and unit["conf"] >= noise:
+            last = unit
+        elif unit["kind"] != LETTER and not (unit["kind"] not in ("join", "space", "spelled") and unit["conf"] < noise):
+            last = None                                 # a word, a marker or a fixed spelling breaks the pair
+    return out
 
 
 def tokenize(units, wordlist=None, noise=NOISE, letter_gap=LETTER_GAP):
@@ -143,15 +236,15 @@ def tokenize(units, wordlist=None, noise=NOISE, letter_gap=LETTER_GAP):
 
     def close_run():
         nonlocal run
-        if run:
-            tokens.append(_spelled_token(run, wordlist))
+        for piece in _segment(run, wordlist):
+            tokens.append(_spelled_token(piece, wordlist))
             notes.extend(tokens[-1].pop("notes"))
         run = []
 
-    for index, raw in enumerate(units or []):
-        unit = _clean_unit(raw, index)
-        if unit is None:
-            continue
+    cleaned = [u for u in (_clean_unit(raw, index) for index, raw in enumerate(units or [])) if u is not None]
+    cleaned = _spelling_context(cleaned, noise, letter_gap, notes)
+
+    for unit in cleaned:
         if unit["kind"] == "space":
             close_run()
             join_next = False
@@ -270,6 +363,28 @@ def rule_sentence(tokens, subject="auto", tense="auto", mood="auto"):
         return ", ".join(lead) + "।", info
     if any(t["label"] in ("Namaste", "Yes") for t in toks):
         raise CannotBuild("नमस्ते or हो in the middle of a sentence")
+
+    # Possessives (मेरो घर): the owner word belongs to the next thing or place. With no other subject,
+    # the owner is also who acts (मेरो घर जानु -> म मेरो घर जान्छु).
+    implied = None
+    merged = []
+    for i, t in enumerate(toks):
+        owner = (t["entry"] or {}).get("possessive")
+        if owner is None:
+            merged.append(t)
+            continue
+        nxt = toks[i + 1] if i + 1 < len(toks) else None
+        if nxt is None or _pos(nxt) not in (NOUN, PLACE) or (nxt["entry"] or {}).get("adverb"):
+            raise CannotBuild(f"“{t['text']}” is not followed by a thing or place")
+        nxt["text"] = f"{t['text']} {nxt['text']}"
+        if nxt["entry"]:
+            nxt["entry"] = {**nxt["entry"], "ne": nxt["text"]}
+        implied = implied or owner
+    if len(merged) < len(toks):
+        toks = merged
+        if not any(_pos(t) == PERSON for t in toks) and subject == "auto" and implied:
+            subject = implied
+            note("the subject comes from the possessive word")
 
     groups = {pos: [] for pos in (PERSON, NOUN, PLACE, TIME, QUESTION, VERB, ADJECTIVE, SYMPTOM, GREETING, ANSWER)}
     for i, t in enumerate(toks):

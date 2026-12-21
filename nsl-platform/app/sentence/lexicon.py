@@ -118,6 +118,13 @@ SPELLED_WORDS = {
     "ऊ":    person("ऊ", "3sg", "उसले", "उसलाई"),
     "उनी":  person("उनी", "3m", "उनले", "उनलाई"),
     "उहाँ": person("उहाँ", "hon", "उहाँले", "उहाँलाई"),
+    # possessives: they belong to the next thing or place (मेरो घर); "possessive" = the owner's agreement
+    "मेरो":    {"ne": "मेरो", "pos": NOUN, "possessive": "1sg"},
+    "हाम्रो":   {"ne": "हाम्रो", "pos": NOUN, "possessive": "1pl"},
+    "तिम्रो":   {"ne": "तिम्रो", "pos": NOUN, "possessive": "2"},
+    "तपाईंको": {"ne": "तपाईंको", "pos": NOUN, "possessive": "hon"},
+    "उसको":    {"ne": "उसको", "pos": NOUN, "possessive": "3sg"},
+    "उनको":    {"ne": "उनको", "pos": NOUN, "possessive": "3m"},
 }
 
 CONSONANTS = {

@@ -3,11 +3,14 @@
 // Events passed to onEvent(evt):
 //   { type: 'connection', connection: 'open' | 'closed' | 'error' | 'demo' }
 //   { type: 'state', state: 'tracking' | 'handsLost', confidence, handVisibility, hands: { left, right } }
-//   { type: 'word', word, confidence, top3: [{ label, conf }], accepted }   // one recognised sign
-//   { type: 'sentence', text, confidence }                                // only from older servers that compose themselves
+//   { type: 'word', kind: 'word' | 'letter', word, text, confidence, top3: [{ label, conf, text }], accepted, noise, t0, t1 }
+//        one recognised clip (a signed word or a fingerspelled letter), in signing order
+//   { type: 'sentenceEnd' }                                                // the signer paused long enough to end a sentence
+//   { type: 'sentence', text, confidence }                                 // only from older servers that compose themselves
 //
 // Real mode understands the FastAPI sign socket (/ws/meetings/{id}/sign):
-//   server → { "type": "ready" } and { "type": "prediction", "top3": [{ "label", "conf" }], "accepted", "word" }
+//   server → { "type": "ready" }, { "type": "prediction", "kind", "top3", "accepted", "word", "text", "t0", "t1" }
+//            and { "type": "sentence_end" }
 //   client → { "t": ms, "f": [291 landmark values] } via sendLandmarks(t, features), or { "type": "reset" }
 // Without a URL it runs a scripted demo using labels from the trained model (class_mapping.json).
 
@@ -17,7 +20,10 @@ const DEMO_PHRASES = [
   [['Where', 0.92], ['Doctor', 0.86]],
   [['We', 0.9], ['Monday', 0.54, ['Sunday', 0.31], ['Friday', 0.09]], ['Read', 0.87]],
   [['You', 0.94], ['Come', 0.89], ['Sunday', 0.9]],
+  [['RA', 0.9], ['AA', 0.88], ['MA', 0.86], ['Come', 0.9]],   // fingerspelled राम, then a sign
 ];
+// Demo letters (the real server sends the letter itself as "text")
+const DEMO_LETTERS = { RA: 'र', AA: 'आ', MA: 'म' };
 const rand = (a, b) => a + Math.random() * (b - a);
 
 // Close codes sent by the FastAPI sign socket
@@ -65,10 +71,14 @@ export class SignClient {
       const words = DEMO_PHRASES[this.phrase % DEMO_PHRASES.length];
       words.forEach(([word, conf, ...alts], i) => this.later(() => {
         const top3 = [{ label: word, conf }, ...alts.map(([label, c]) => ({ label, conf: c }))];
-        while (top3.length < 3) top3.push({ label: ['Today', 'Time', 'Help'][top3.length], conf: +(Math.max(0, 1 - conf) / 3).toFixed(2) });
-        this.onEvent({ type: 'word', word, confidence: conf, top3, accepted: conf >= 0.6 });
+        const fillers = DEMO_LETTERS[word] ? ['LA', 'BA', 'NAA'] : ['Today', 'Time', 'Help'];
+        while (top3.length < 3) top3.push({ label: fillers[top3.length], conf: +(Math.max(0, 1 - conf) / 3).toFixed(2) });
+        const t = performance.now() / 1000;
+        const letter = DEMO_LETTERS[word];
+        this.onEvent({ type: 'word', kind: letter ? 'letter' : 'word', word, text: letter, confidence: conf, top3, accepted: conf >= 0.6, noise: false, t0: t - 0.8, t1: t });
       }, i * 1300));
       const done = words.length * 1300;
+      this.later(() => this.onEvent({ type: 'sentenceEnd' }), done + 1500);
       // After the second phrase, simulate the signer's hands leaving the frame for a moment
       if (this.phrase % DEMO_PHRASES.length === 1) {
         this.later(() => { this.handsLost = true; this.onEvent({ type: 'state', state: 'handsLost', confidence: 0, handVisibility: 0.1, hands: { left: false, right: false } }); }, done + 3500);
@@ -90,9 +100,13 @@ export class SignClient {
       try { msg = JSON.parse(e.data); } catch { return; }
       if (msg.type === 'ready') { this.ready = true; this.onEvent({ type: 'connection', connection: 'open' }); }
       else if (msg.type === 'prediction') {
-        const top3 = (msg.top3 || []).map((t) => ({ label: t.label, conf: t.conf }));
-        this.onEvent({ type: 'word', word: msg.word || top3[0]?.label, confidence: top3[0]?.conf ?? 0, top3, accepted: !!msg.accepted });
-      } else if (msg.type === 'status') this.onEvent({ type: 'state', state: msg.handVisibility > 0.2 ? 'tracking' : 'handsLost', ...msg });
+        const top3 = (msg.top3 || []).map((t) => ({ label: t.label, conf: t.conf, text: t.text }));
+        this.onEvent({
+          type: 'word', kind: msg.kind || 'word', word: msg.word || top3[0]?.label, text: msg.text, confidence: top3[0]?.conf ?? 0,
+          top3, accepted: !!msg.accepted, noise: !!msg.noise, t0: msg.t0, t1: msg.t1,
+        });
+      } else if (msg.type === 'sentence_end') this.onEvent({ type: 'sentenceEnd' });
+      else if (msg.type === 'status') this.onEvent({ type: 'state', state: msg.handVisibility > 0.2 ? 'tracking' : 'handsLost', ...msg });
       else if (msg.type === 'sentence') this.onEvent({ type: 'sentence', text: msg.text, confidence: msg.confidence });
     };
   }
@@ -111,3 +125,5 @@ export class SignClient {
     if (this.ws) this.ws.close();
   }
 }
+
+

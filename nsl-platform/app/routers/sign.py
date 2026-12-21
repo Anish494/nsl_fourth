@@ -63,8 +63,9 @@ async def sign_socket(websocket: WebSocket, meeting_id: int, pin: str = "", toke
             if not isinstance(seconds, (int, float)) or "f" not in data:
                 continue
 
-            result = await run_in_threadpool(session.process_landmarks, data["f"], seconds / 1000)
-            if result:
-                await websocket.send_json(result)
+            # One message per finished clip (in signing order), plus "sentence_end" after a long pause
+            for message in await run_in_threadpool(session.process_landmarks, data["f"], seconds / 1000):
+                await websocket.send_json(message)
     finally:
         session.close()
+

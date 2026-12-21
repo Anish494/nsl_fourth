@@ -32,6 +32,12 @@ coverage/
 .idea/
 *.swp
 .DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.env
 Thumbs.db
 
 # Local scratch files

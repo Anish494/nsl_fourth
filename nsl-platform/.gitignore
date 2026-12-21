@@ -36,5 +36,6 @@ Thumbs.db
 
 
 data/*.db
+Dataset/
 data/*.db.bak
 data/chroma/
